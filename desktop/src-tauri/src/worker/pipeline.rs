@@ -88,7 +88,7 @@ pub struct AnalyzeOptions {
     pub recheck_below: Option<f64>,
     /// Engine B for images: also run OCR and give its text to the model as a hint.
     pub image_ocr_hint: bool,
-    /// Claude analyzer: images and PDFs go to the model directly (image / document blocks);
+    /// API analyzer: send supported images and PDFs as image / document blocks;
     /// no OCR model is run.
     pub claude: bool,
 }
@@ -467,7 +467,7 @@ pub fn analyze_with(input: &Input, engine: EngineId, reference: DateTime<FixedOf
             }
             let mut messages = direct_messages_with(media, base64(&bytes), hint.as_deref(), &options.extract);
             if source_type == SourceType::Document {
-                // A PDF goes to Claude as a document block, not an image.
+                // Send a PDF as a document block.
                 if let Some(last) = messages.last_mut() {
                     last["documents"] = last["images"].take();
                     last.as_object_mut().map(|o| o.remove("images"));

@@ -122,10 +122,42 @@ function weekLines(s: CalendarState, first: Date): number[] {
 
 export interface FcHandlers {
   openDay: (k: string) => void;
+  addSlot?: (day: string, start?: number, end?: number) => void;
   /** An appointment, deadline or period was clicked: its 상세 편집 panel. */
   openEntry?: (id: string) => void;
   /** An appointment or deadline was dragged or resized (10-minute steps); null end = keep length. */
   onMove?: (id: string, start: Date, end: Date | null, allDay: boolean) => void;
+}
+
+/** Align the hint to FullCalendar's actual slot rows, including compact and folded weeks. */
+function weekHint(lane: HTMLElement, step: number): void {
+  const hint = document.createElement("span");
+  hint.className = "week-hint";
+  hint.setAttribute("aria-hidden", "true");
+  const hide = () => hint.remove();
+  lane.addEventListener("pointerleave", hide);
+  lane.addEventListener("pointerdown", hide);
+  lane.addEventListener("pointermove", e => {
+    if (e.buttons || e.pointerType === "touch" || lane.classList.contains("fold")) return hide();
+    const frames = lane.closest(".fc-timegrid-body")?.querySelectorAll<HTMLElement>(".fc-timegrid-col-frame");
+    const frame = frames && [...frames].find(f => {
+      const r = f.getBoundingClientRect();
+      return e.clientX >= r.left && e.clientX < r.right;
+    });
+    if (!frame || !lane.dataset.time) return hide();
+    const box = frame.getBoundingClientRect();
+    const row = lane.getBoundingClientRect();
+    const offset = Math.max(0, Math.min(step / 10 - 1, Math.floor((e.clientY - row.top) / row.height * step / 10)));
+    const start = mins(lane.dataset.time.slice(0,5)) + offset * 10;
+    const top = row.top - box.top + offset * row.height * 10 / step;
+    if (hint.parentElement !== frame) frame.append(hint);
+    if (hint.dataset.time !== String(start)) {
+      hint.dataset.time = String(start);
+      hint.textContent = hmOf(start) + (box.width > 118 ? " · 끌어서 추가" : " 추가");
+    }
+    hint.style.top = `${top}px`;
+    hint.classList.toggle("above", top + 24 > box.height);
+  });
 }
 
 export class FcHost {
@@ -269,9 +301,49 @@ export class FcHost {
       eventResize: (arg) => handlers.onMove?.(arg.event.id, arg.event.start!, arg.event.end, arg.event.allDay),
       // Hover cards find the entry by this.
       eventDidMount: (arg) => {
-        if (arg.event.id && arg.event.extendedProps.kind !== "fold") arg.el.setAttribute("data-ev", arg.event.id);
+        if (arg.event.id && arg.event.extendedProps.kind !== "fold" && arg.event.display !== "background") {
+          arg.el.setAttribute("data-ev", arg.event.id);
+          arg.el.setAttribute("aria-label", `${arg.event.title} 열기`);
+          if (handlers.openEntry) {
+            arg.el.tabIndex = 0;
+            arg.el.setAttribute("role", "button");
+            arg.el.addEventListener("keydown", e => {
+              if ((e.key === "Enter" || e.key === " ") && !e.isComposing) {
+                e.preventDefault();
+                e.stopPropagation();
+                handlers.openEntry?.(arg.event.id);
+              }
+            });
+          }
+        }
       },
-      dateClick: (arg) => handlers.openDay(ymd(arg.date)),
+      selectable: !month && !!handlers.addSlot,
+      selectMinDistance: 6,
+      selectAllow: (range) => !range.allDay && ymd(range.start) === ymd(range.end),
+      select: ({ start, end }) => {
+        handlers.addSlot?.(ymd(start), start.getHours() * 60 + start.getMinutes(), end.getHours() * 60 + end.getMinutes());
+        this.fc?.unselect();
+      },
+      slotLaneDidMount: arg => {
+        if (!month && handlers.addSlot) weekHint(arg.el, work ? 20 : 60);
+      },
+      dayCellDidMount: (arg) => {
+        if (!month || !handlers.addSlot) return;
+        const btn = document.createElement("button");
+        btn.className = "cell-add";
+        btn.title = view.fd(ymd(arg.date)) + " 일정 추가";
+        btn.setAttribute("aria-label", btn.title);
+        btn.textContent = "+";
+        btn.onclick = (e) => { e.stopPropagation(); handlers.addSlot?.(ymd(arg.date)); };
+        btn.onpointerdown = (e) => e.stopPropagation();
+        btn.onmousedown = (e) => e.stopPropagation();
+        arg.el.querySelector(".fc-daygrid-day-frame")?.append(btn);
+      },
+      dateClick: (arg) => {
+        if ((arg.jsEvent.target as Element).closest(".cell-add")) return;
+        if (!month && !arg.allDay && handlers.addSlot) return handlers.addSlot(ymd(arg.date), arg.date.getHours()*60 + arg.date.getMinutes());
+        handlers.openDay(ymd(arg.date));
+      },
       navLinks: false,
       eventClick: (arg) => {
         arg.jsEvent.preventDefault();

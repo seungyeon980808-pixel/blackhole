@@ -1,4 +1,4 @@
-//! Claude API analyzer (raw HTTP: Rust has no official Anthropic SDK).
+//! Shared API runner and Claude adapter (raw HTTP: Rust has no official Anthropic SDK).
 //!
 //! The same structured proposal as before: the model only copies date/time phrases, the code
 //! computes dates. One fixed system prompt + few-shot turns are cached (prompt caching); the
@@ -9,6 +9,7 @@
 use super::{
     error::{ErrorCode, WorkerError},
     runners::ChatModel,
+    provider::{self, Provider},
 };
 use serde_json::{json, Value};
 use std::{
@@ -25,11 +26,11 @@ pub const API_VERSION: &str = "2023-06-01";
 /// Claude Haiku 5.5 prices per million tokens (prompts up to 100K tokens), USD.
 pub const PRICE_INPUT: f64 = 0.10;
 pub const PRICE_OUTPUT: f64 = 0.50;
-const KEYCHAIN_SERVICE: &str = "com.malhaedwo.blackhole.claude";
 const KEYCHAIN_ACCOUNT: &str = "api-key";
 const RETRIES: u32 = 3;
 
-pub struct ClaudeChat {
+pub struct ApiChat {
+    provider: Provider,
     pub base_url: String,
     pub model: String,
     pub effort: String,
@@ -44,18 +45,20 @@ pub struct ClaudeChat {
     pub budget_usd: Option<f64>,
 }
 
-impl ClaudeChat {
-    pub fn new(model: &str, effort: &str) -> Self {
+impl ApiChat {
+    pub fn for_provider(provider: Provider, claude_model: &str, effort: &str) -> Self {
+        let (base_url, model) = provider.endpoint(claude_model);
         Self {
-            base_url: std::env::var("BLACKHOLE_CLAUDE_URL").ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| DEFAULT_URL.into()),
-            model: model.into(),
+            provider,
+            base_url,
+            model,
             effort: effort.into(),
             max_tokens: 8192,
             timeout: Duration::from_secs(120),
             api_key: None,
             usage_log: Some(usage_log_path()),
             // BLACKHOLE_NO_ANSWER_CACHE=1: always ask (the style tests run the same sentences again).
-            answer_cache: if std::env::var_os("BLACKHOLE_NO_ANSWER_CACHE").is_some() { None } else { Some(data_dir().join("claude-answers")) },
+            answer_cache: if std::env::var_os("BLACKHOLE_NO_ANSWER_CACHE").is_some() { None } else { Some(data_dir().join(format!("{}-answers", provider.id()))) },
             budget_usd: Some(AiSettings::load().budget_usd),
         }
     }
@@ -82,7 +85,7 @@ pub fn strict_schema(schema: &Value) -> Value {
     }
 }
 
-fn media_type(b64: &str) -> &'static str {
+pub(super) fn media_type(b64: &str) -> &'static str {
     if b64.starts_with("iVBOR") {
         "image/png"
     } else if b64.starts_with("UklGR") {
@@ -173,22 +176,23 @@ fn retryable(code: u16) -> bool {
     code == 429 || code == 529 || (500..=599).contains(&code)
 }
 
-impl ChatModel for ClaudeChat {
+impl ChatModel for ApiChat {
     fn model_name(&self) -> String {
-        format!("claude/{}", self.model)
+        format!("{}/{}", self.provider.id(), self.model)
     }
 
     fn chat_json(&self, messages: Vec<Value>, schema: &Value) -> Result<String, WorkerError> {
         // The answer cache is keyed on the request itself (cache markers left out).
-        let plain = request_body_cached(&self.model, &self.effort, self.max_tokens, &messages, schema, false);
-        let kind = body_kind(&plain);
+        let plain = self.provider.body(&self.model, &self.effort, self.max_tokens, &messages, schema)?;
+        let kind = if messages.iter().any(|m| m["documents"].is_array()) { "pdf" }
+            else if messages.iter().any(|m| m["images"].is_array()) { "image" } else { "text" };
         // Same request as before (re-imported recording, re-scanned folder, same sentence again):
         // the answer we already paid for. The model only copies phrases; dates are computed later.
         let hash = super::source::sha256_hex(plain.to_string().as_bytes());
         // Prompt cache only when another request was made in the last 5 minutes (a burst): a lone
         // request would pay the write and expire unread.
-        let warm = self.usage_log.as_ref().is_some_and(|p| recent_request(p, Duration::from_secs(300)));
-        let body = if warm || self.usage_log.is_none() { request_body_cached(&self.model, &self.effort, self.max_tokens, &messages, schema, true) } else { plain };
+        let warm = self.provider == Provider::Claude && self.usage_log.as_ref().is_some_and(|p| recent_request(p, Duration::from_secs(300)));
+        let body = if warm || (self.provider == Provider::Claude && self.usage_log.is_none()) { request_body_cached(&self.model, &self.effort, self.max_tokens, &messages, schema, true) } else { plain };
         let cached = self.answer_cache.as_ref().map(|dir| dir.join(format!("{}.json", &hash[..32])));
         if let Some(text) = cached.as_ref().and_then(|p| fs::read_to_string(p).ok()) {
             if let Some(path) = &self.usage_log {
@@ -206,24 +210,23 @@ impl ChatModel for ClaudeChat {
         }
         let key = match &self.api_key {
             Some(k) => k.clone(),
-            None => api_key()?.ok_or_else(|| WorkerError::new(ErrorCode::ApiKeyMissing, "Claude API 키가 없습니다. 설정에서 키를 넣으면 AI 다듬기를 시작합니다(초안은 그대로 들어갑니다)."))?,
+            None => required_key(self.provider)?,
         };
-        let url = format!("{}/v1/messages", self.base_url.trim_end_matches('/'));
-        let mut last = WorkerError::new(ErrorCode::RunnerUnavailable, "Claude API에 연결할 수 없습니다.");
+        let url = self.provider.url(&self.base_url, &self.model, false);
+        let agent = ureq::AgentBuilder::new().redirects(0).build();
+        let mut last = WorkerError::new(ErrorCode::RunnerUnavailable, "AI 서비스에 연결할 수 없습니다.");
         for attempt in 0..RETRIES {
-            let response = ureq::post(&url)
+            let response = self.provider.auth(agent.post(&url), &key)
                 .timeout(self.timeout)
-                .set("x-api-key", &key)
-                .set("anthropic-version", API_VERSION)
                 .set("content-type", "application/json")
                 .send_json(body.clone());
             let wait = match response {
                 Ok(ok) => {
-                    let value: Value = ok.into_json().map_err(|e| WorkerError::new(ErrorCode::RunnerFailed, format!("Claude API 응답을 읽지 못했습니다: {e}")))?;
+                    let value: Value = ok.into_json().map_err(|_| WorkerError::new(ErrorCode::RunnerFailed, "AI 응답을 읽지 못했습니다."))?;
                     if let Some(path) = &self.usage_log {
-                        log_usage(path, &self.model, &value["usage"], kind);
+                        log_usage(path, &self.model, &self.provider.usage(&value), kind);
                     }
-                    let text = read_response(&value)?;
+                    let text = self.provider.read(&value, schema)?;
                     if let Some(p) = &cached {
                         if let Some(dir) = p.parent() {
                             let _ = fs::create_dir_all(dir);
@@ -235,14 +238,14 @@ impl ChatModel for ClaudeChat {
                 Err(ureq::Error::Status(code, resp)) => {
                     let after = resp.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok());
                     let text = resp.into_string().unwrap_or_default();
-                    last = status_error(code, &text);
+                    last = self.provider.error(code, &text);
                     if !retryable(code) {
                         return Err(last);
                     }
                     after.unwrap_or(1 << attempt).min(30)
                 }
-                Err(ureq::Error::Transport(t)) => {
-                    last = WorkerError::new(ErrorCode::RunnerUnavailable, { eprintln!("claude transport: {t}"); "인터넷에 연결되지 않아 AI에 묻지 못했습니다 · 연결되면 다시 해 주세요".to_string() });
+                Err(ureq::Error::Transport(_)) => {
+                    last = WorkerError::new(ErrorCode::RunnerUnavailable, "인터넷에 연결되지 않아 AI에 묻지 못했습니다 · 연결되면 다시 해 주세요");
                     1 << attempt
                 }
             };
@@ -256,9 +259,20 @@ impl ChatModel for ClaudeChat {
 
 /* ---------- key: macOS keychain only ---------- */
 
-/// The API key: `BLACKHOLE_CLAUDE_API_KEY` (tests, CLI) or the macOS keychain.
-pub fn api_key() -> Result<Option<String>, WorkerError> {
-    if let Ok(k) = std::env::var("BLACKHOLE_CLAUDE_API_KEY") {
+/// Read only item metadata for the settings panel, never export stored keys to the UI.
+pub fn has_key(provider: Provider) -> bool {
+    std::env::var(provider.key_env()).is_ok_and(|v| !v.trim().is_empty()) ||
+        (cfg!(target_os = "macos") && Command::new("/usr/bin/security")
+            .args(["find-generic-password", "-s", &provider.service(), "-a", KEYCHAIN_ACCOUNT])
+            .stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()))
+}
+
+pub fn required_key(provider: Provider) -> Result<String, WorkerError> {
+    api_key(provider)?.ok_or_else(|| WorkerError::new(ErrorCode::ApiKeyMissing, format!("{} API 키가 없습니다. 설정 → AI에서 키를 넣어 주세요.", provider.label())))
+}
+
+pub fn api_key(provider: Provider) -> Result<Option<String>, WorkerError> {
+    if let Ok(k) = std::env::var(provider.key_env()) {
         if !k.trim().is_empty() {
             return Ok(Some(k.trim().to_string()));
         }
@@ -267,7 +281,7 @@ pub fn api_key() -> Result<Option<String>, WorkerError> {
         return Ok(None);
     }
     let out = Command::new("/usr/bin/security")
-        .args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT, "-w"])
+        .args(["find-generic-password", "-s", &provider.service(), "-a", KEYCHAIN_ACCOUNT, "-w"])
         .stderr(Stdio::null())
         .output()
         .map_err(|e| WorkerError::new(ErrorCode::Io, format!("키체인을 열 수 없습니다: {e}")))?;
@@ -275,18 +289,12 @@ pub fn api_key() -> Result<Option<String>, WorkerError> {
     Ok(if out.status.success() && !key.is_empty() { Some(key) } else { None })
 }
 
-/// Rough check before storing: Anthropic keys start with `sk-ant-` and contain no spaces.
-pub fn looks_like_key(key: &str) -> bool {
-    let k = key.trim();
-    k.starts_with("sk-ant-") && k.len() > 20 && !k.chars().any(|c| c.is_whitespace() || c == '"' || c == '\\')
-}
-
 /// Store the key in the keychain. It goes through `security -i`'s standard input, so it never
 /// appears in a process list or a file.
-pub fn store_key(key: &str) -> Result<(), WorkerError> {
+pub fn store_key(provider: Provider, key: &str) -> Result<(), WorkerError> {
     let key = key.trim();
-    if !looks_like_key(key) {
-        return Err(WorkerError::new(ErrorCode::ApiKeyMissing, "Claude API 키 형식이 아닙니다(sk-ant-로 시작)."));
+    if !provider.accepts(key) {
+        return Err(WorkerError::new(ErrorCode::ApiKeyMissing, format!("{} API 키 형식을 확인해 주세요.", provider.label())));
     }
     if !cfg!(target_os = "macos") {
         return Err(WorkerError::new(ErrorCode::Io, "키체인은 macOS에서만 씁니다."));
@@ -300,7 +308,7 @@ pub fn store_key(key: &str) -> Result<(), WorkerError> {
         .map_err(|e| WorkerError::new(ErrorCode::Io, format!("키체인을 열 수 없습니다: {e}")))?;
     {
         let stdin = child.stdin.as_mut().ok_or_else(|| WorkerError::new(ErrorCode::Io, "키체인 입력을 열 수 없습니다."))?;
-        writeln!(stdin, "add-generic-password -U -s {KEYCHAIN_SERVICE} -a {KEYCHAIN_ACCOUNT} -l 블랙홀-Claude-API -w {key}")
+        writeln!(stdin, "add-generic-password -U -s {} -a {KEYCHAIN_ACCOUNT} -l 블랙홀-{}-API -w {key}", provider.service(), provider.label())
             .map_err(|e| WorkerError::new(ErrorCode::Io, format!("키체인에 쓰지 못했습니다: {e}")))?;
     }
     let out = child.wait_with_output().map_err(|e| WorkerError::new(ErrorCode::Io, e.to_string()))?;
@@ -311,24 +319,36 @@ pub fn store_key(key: &str) -> Result<(), WorkerError> {
     Ok(())
 }
 
-pub fn clear_key() -> Result<(), WorkerError> {
+pub fn clear_key(provider: Provider) -> Result<(), WorkerError> {
     if cfg!(target_os = "macos") {
-        let _ = Command::new("/usr/bin/security")
-            .args(["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT])
+        let status = Command::new("/usr/bin/security")
+            .args(["delete-generic-password", "-s", &provider.service(), "-a", KEYCHAIN_ACCOUNT])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .status()?;
+        if !status.success() && status.code() != Some(44) {
+            return Err(WorkerError::new(ErrorCode::Io, "키체인에서 키를 지우지 못했습니다."));
+        }
     }
     Ok(())
 }
 
 /// 「연결 확인」: reads the model's description (no tokens are spent).
-pub fn check_key(base_url: &str, key: &str, model: &str) -> Result<(), WorkerError> {
-    let url = format!("{}/v1/models/{model}", base_url.trim_end_matches('/'));
-    match ureq::get(&url).timeout(Duration::from_secs(20)).set("x-api-key", key).set("anthropic-version", API_VERSION).call() {
-        Ok(_) => Ok(()),
-        Err(ureq::Error::Status(code, resp)) => Err(status_error(code, &resp.into_string().unwrap_or_default())),
-        Err(ureq::Error::Transport(t)) => Err(WorkerError::new(ErrorCode::RunnerUnavailable, { eprintln!("claude transport: {t}"); "인터넷에 연결되지 않아 키를 확인하지 못했습니다 · 연결되면 다시 해 주세요".to_string() })),
+pub fn check_key(provider: Provider, base_url: &str, key: &str, model: &str) -> Result<(), WorkerError> {
+    let url = provider.url(base_url, model, true);
+    let agent = ureq::AgentBuilder::new().redirects(0).build();
+    match provider.auth(agent.get(&url), key).timeout(Duration::from_secs(20)).call() {
+        Ok(resp) => {
+            let v: Value = resp.into_json().map_err(|_| WorkerError::new(ErrorCode::RunnerFailed, "모델 목록을 읽지 못했습니다."))?;
+            let found = match provider {
+                Provider::Deepseek => v["data"].as_array().is_some_and(|list| list.iter().any(|m| m["id"] == model)),
+                Provider::Gemini => v["name"] == format!("models/{model}"),
+                Provider::Claude => v["id"].is_string(),
+            };
+            if found { Ok(()) } else { Err(WorkerError::new(ErrorCode::ModelMissing, format!("{model} 모델을 찾을 수 없습니다."))) }
+        }
+        Err(ureq::Error::Status(code, resp)) => Err(provider.error(code, &resp.into_string().unwrap_or_default())),
+        Err(ureq::Error::Transport(_)) => Err(WorkerError::new(ErrorCode::RunnerUnavailable, "AI에 연결할 수 없습니다. 인터넷 연결을 확인해 주세요.")),
     }
 }
 
@@ -342,18 +362,6 @@ pub fn data_dir() -> PathBuf {
 
 pub fn usage_log_path() -> PathBuf {
     data_dir().join("claude-usage.jsonl")
-}
-
-/// What was sent: "pdf", "image" or "text" (for the local record; no content).
-fn body_kind(body: &Value) -> &'static str {
-    let blocks = body["messages"].as_array().and_then(|m| m.last()).and_then(|m| m["content"].as_array()).cloned().unwrap_or_default();
-    if blocks.iter().any(|b| b["type"] == "document") {
-        "pdf"
-    } else if blocks.iter().any(|b| b["type"] == "image") {
-        "image"
-    } else {
-        "text"
-    }
 }
 
 fn append_line(path: &PathBuf, line: Value) {
@@ -411,6 +419,7 @@ pub fn log_skip(path: &PathBuf, reason: &str, kind: &str) {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AiSettings {
+    pub provider: Option<Provider>,
     /// Monthly limit in USD (0 = no limit).
     pub budget_usd: f64,
     /// Simple sentences whose rule draft is certain (date, time, title) skip the AI.
@@ -419,7 +428,7 @@ pub struct AiSettings {
 
 impl Default for AiSettings {
     fn default() -> Self {
-        Self { budget_usd: 3.0, skip_simple: true }
+        Self { provider: None, budget_usd: 3.0, skip_simple: true }
     }
 }
 
@@ -428,11 +437,20 @@ impl AiSettings {
         data_dir().join("ai-settings.json")
     }
     pub fn load() -> Self {
-        fs::read_to_string(Self::path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        Self::read().unwrap_or_default()
+    }
+    pub fn read() -> Result<Self, WorkerError> {
+        match fs::read_to_string(Self::path()) {
+            Ok(t) => serde_json::from_str(&t).map_err(|_| WorkerError::new(ErrorCode::Io, "AI 설정 파일을 읽지 못해 전송을 중단했습니다.")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.into()),
+        }
     }
     pub fn save(&self) -> Result<(), WorkerError> {
         fs::create_dir_all(data_dir())?;
-        fs::write(Self::path(), serde_json::to_string_pretty(self).unwrap_or_default())?;
+        let tmp = Self::path().with_extension(format!("{}.tmp", std::process::id()));
+        fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
+        fs::rename(tmp, Self::path())?;
         Ok(())
     }
 }
@@ -477,10 +495,15 @@ pub fn month_summary(path: &PathBuf, yyyy_mm: &str) -> MonthSummary {
     m
 }
 
-/// Cost of one logged line (USD): cache reads 0.1×, cache writes 1.25× the input price.
+/// Paid USD estimates before discounts or free tiers.
 pub fn line_cost(v: &Value) -> f64 {
     let n = |k: &str| v[k].as_u64().unwrap_or(0) as f64;
-    (n("input") * PRICE_INPUT + n("cacheRead") * PRICE_INPUT * 0.1 + n("cacheWrite") * PRICE_INPUT * 1.25 + n("output") * PRICE_OUTPUT) / 1_000_000.0
+    let (input, cached, output) = match v["model"].as_str() {
+        Some(provider::DEEPSEEK) => (0.30, 0.006, 1.20),
+        Some(provider::GEMINI) => (0.30, 0.03, 2.50),
+        _ => (PRICE_INPUT, PRICE_INPUT * 0.1, PRICE_OUTPUT),
+    };
+    (n("input") * input + n("cacheRead") * cached + n("cacheWrite") * input * 1.25 + n("output") * output) / 1_000_000.0
 }
 
 /// (requests, USD) for the month `yyyy_mm` ("2026-10").
@@ -549,8 +572,8 @@ mod tests {
         (url, rx)
     }
 
-    fn chat(url: &str, log: Option<PathBuf>) -> ClaudeChat {
-        ClaudeChat { base_url: url.into(), model: DEFAULT_MODEL.into(), effort: "low".into(), max_tokens: 8192, timeout: Duration::from_secs(5), api_key: Some("sk-ant-test-0000000000000000".into()), usage_log: log, answer_cache: None, budget_usd: None }
+    fn chat(url: &str, log: Option<PathBuf>) -> ApiChat {
+        ApiChat { provider: Provider::Claude, base_url: url.into(), model: DEFAULT_MODEL.into(), effort: "low".into(), max_tokens: 8192, timeout: Duration::from_secs(5), api_key: Some("sk-ant-test-0000000000000000".into()), usage_log: log, answer_cache: None, budget_usd: None }
     }
 
     const ANSWER: &str = r#"{"summary":"상담","items":[]}"#;
@@ -617,7 +640,7 @@ mod tests {
         no_key.api_key = None;
         std::env::remove_var("BLACKHOLE_CLAUDE_API_KEY");
         // (With no keychain entry either, the job waits for a key.)
-        if api_key().unwrap().is_none() {
+        if api_key(Provider::Claude).unwrap().is_none() {
             assert_eq!(no_key.chat_json(vec![], &schema()).unwrap_err().code, ErrorCode::ApiKeyMissing);
         }
     }
@@ -660,7 +683,105 @@ mod tests {
     fn refusal_and_cut_answers_are_not_guessed() {
         assert_eq!(read_response(&json!({"stop_reason":"refusal","content":[]})).unwrap_err().code, ErrorCode::RunnerFailed);
         assert_eq!(read_response(&json!({"stop_reason":"max_tokens","content":[{"type":"text","text":"{"}]})).unwrap_err().code, ErrorCode::InvalidModelOutput);
-        assert!(looks_like_key("sk-ant-api03-abcdefghijklmnopqrstuvwxyz"));
-        assert!(!looks_like_key("sk-ant-x y") && !looks_like_key("hello"));
+        assert!(Provider::Claude.accepts("sk-ant-api03-abcdefghijklmnopqrstuvwxyz"));
+        assert!(!Provider::Claude.accepts("sk-ant-x y") && !Provider::Claude.accepts("hello"));
+    }
+
+    #[test]
+    fn other_services_send_only_their_own_headers_and_account_for_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("usage");
+        for provider in [Provider::Deepseek, Provider::Gemini] {
+            let deep = provider == Provider::Deepseek;
+            let (base, model) = provider.endpoint("ignored");
+            assert_eq!(base, if deep { "https://api.deepseek.com" } else { "https://generativelanguage.googleapis.com" });
+            let metadata = if deep { json!({"data":[{"id":model}]}) } else { json!({"name":format!("models/{model}")}) };
+            let reply = if deep {
+                json!({"choices":[{"finish_reason":"stop","message":{"content":ANSWER}}],
+                    "usage":{"prompt_tokens":120,"prompt_cache_hit_tokens":20,"completion_tokens":40}})
+            } else {
+                json!({"candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":true,"text":"ignored"},{"text":ANSWER}]}}],
+                    "usageMetadata":{"promptTokenCount":120,"cachedContentTokenCount":20,"candidatesTokenCount":30,"thoughtsTokenCount":10}})
+            };
+            let (url, rx) = fake_api(vec![(200, metadata.to_string()), (200, reply.to_string())]);
+            let mut api = chat(&url, Some(log.clone()));
+            api.model = model.clone();
+            api.provider = provider;
+            api.api_key = Some("fake-only".into());
+            check_key(provider, &url, "fake-only", &model).unwrap();
+            let mut messages = crate::worker::extract::text_messages("내일 상담");
+            let last = messages.last_mut().unwrap();
+            last["images"] = json!(["iVBORtest"]);
+            if !deep { last["documents"] = json!(["testpdf"]); }
+            assert_eq!(api.chat_json(messages, &schema()).unwrap(), ANSWER);
+            let get = rx.recv().unwrap();
+            let post = rx.recv().unwrap();
+            for req in [&get, &post] {
+                let headers = req.split("\r\n\r\n").next().unwrap().to_ascii_lowercase();
+                assert!(!headers.contains("anthropic-version") && !headers.contains("x-api-key:"));
+                assert_eq!(headers.contains("authorization: bearer fake-only"), deep);
+                assert_eq!(headers.contains("x-goog-api-key: fake-only"), !deep);
+                assert!(!headers.lines().next().unwrap().contains("fake-only"));
+            }
+            assert!(!get.contains("상담"));
+            let body: Value = serde_json::from_str(post.split_once("\r\n\r\n").unwrap().1).unwrap();
+            if deep {
+                assert!(get.starts_with("GET /models ") && post.starts_with("POST /chat/completions "));
+                assert_eq!(body["model"], model);
+                assert_eq!(body["response_format"]["type"], "json_object");
+                assert!(body["messages"][0]["content"].as_str().unwrap().contains("JSON Schema"));
+                assert!(post.contains("data:image/png;base64,iVBORtest"));
+            } else {
+                assert!(get.starts_with(&format!("GET /v1beta/models/{model} ")));
+                assert!(post.starts_with(&format!("POST /v1beta/models/{model}:generateContent ")));
+                assert_eq!(body["generationConfig"]["responseJsonSchema"], strict_schema(&schema()));
+                assert_eq!(body["contents"][1]["role"], "model");
+                assert!(post.contains("application/pdf") && post.contains("image/png"));
+            }
+            api.budget_usd = Some(1e-7);
+            assert_eq!(api.chat_json(vec![], &schema()).unwrap_err().code, ErrorCode::ApiBilling);
+        }
+        let usage = month_summary(&log, &chrono::Local::now().format("%Y-%m").to_string());
+        assert_eq!((usage.input, usage.cache_read, usage.output, usage.skipped_budget), (200,40,80,2));
+        assert!((usage.usd - (200.0 * 0.30 + 20.0 * 0.036 + 40.0 * 3.70) / 1e6).abs() < 1e-12);
+        let raw = fs::read_to_string(log).unwrap();
+        assert!(!raw.contains("fake-only") && !raw.contains("상담"));
+    }
+
+    #[test]
+    fn provider_safety_and_legacy_settings() {
+        let legacy: AiSettings = serde_json::from_str(r#"{"budgetUsd":1.5,"skipSimple":false}"#).unwrap();
+        assert_eq!(legacy.provider, None);
+        assert_eq!(legacy.budget_usd, 1.5);
+        assert!(!legacy.skip_simple);
+        assert!(serde_json::from_str::<AiSettings>(r#"{"provider":"typo"}"#).is_err());
+        assert_eq!(Provider::Claude.service(), "com.malhaedwo.blackhole.claude");
+        for (p, key) in [(Provider::Claude, "sk-ant-test-abcdefghijklmnop"), (Provider::Deepseek, "sk-abcdefghijklmnopqrstuv"), (Provider::Gemini, "AQ.fake_abcdefghijklmnopqrstuv")] {
+            for service in [Provider::Claude, Provider::Deepseek, Provider::Gemini] {
+                assert_eq!(service.accepts(key), service == p);
+            }
+            assert!(!p.accepts(&format!("{key}\nmore")));
+            assert_eq!(p.id(), serde_json::to_value(p).unwrap());
+        }
+    }
+
+    #[test]
+    fn invalid_responses_are_not_cached_or_disclosed() {
+        for p in [Provider::Gemini, Provider::Deepseek] {
+            assert_eq!(p.error(400, "API_KEY_INVALID secret").code, ErrorCode::ApiKeyMissing);
+            assert!(!p.error(403, "secret").message.contains("secret"));
+            assert_eq!(p.error(402, "").code, ErrorCode::ApiBilling);
+            assert!(p.error(429, "").code.is_waiting());
+            for v in [
+                json!({"choices":[{"finish_reason":"length","message":{"content":ANSWER}}]}),
+                json!({"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":ANSWER}]}}]}),
+                json!({"choices":[{"finish_reason":"stop","message":{"content":"not json"}}]}),
+                json!({"choices":[{"finish_reason":"stop","message":{"content":"{}"}}]}),
+                json!({"candidates":[{"finishReason":"STOP","content":{"parts":[]}}]}),
+            ] {
+                assert_eq!(p.read(&v, &schema()).unwrap_err().code, ErrorCode::InvalidModelOutput);
+            }
+        }
+        assert!(Provider::Deepseek.body(provider::DEEPSEEK, "", 20, &[json!({"role":"user","documents":["pdf"]})], &schema()).is_err());
     }
 }

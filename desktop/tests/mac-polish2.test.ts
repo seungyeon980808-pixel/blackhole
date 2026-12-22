@@ -110,7 +110,7 @@ describe("empty states and the input", () => {
     const root = await mount(mac());
     app!.setView("day", "2026-10-27");
     const box = root.querySelector(".tl")!.textContent!;
-    expect(box).toContain("없음 · 「금요일까지 보고서」");
+    expect(box).toContain("남은 할 일이 없어요");
     expect(box).not.toContain("나중 0");
     expect(root.querySelector<HTMLInputElement>("#bhIn")!.placeholder).toContain("내일 3시 치과");
   });

@@ -116,6 +116,7 @@ export interface Task extends Base {
   wait?: string;
   /** 걸리는 시간 in minutes (one of EFFORTS); unset = guessed from the title. Decides 급함. */
   effort?: number;
+  manualRank?: number;
 }
 
 /** Several whole days, inclusive. */
@@ -137,6 +138,8 @@ export type Entry = CalEvent | Task | Period | Memo;
 export type ChatKind = "text" | "photo" | "voice" | "file";
 
 export interface ChatMessage {
+  /** The original message and the intake's own key; never undo pre-existing duplicates. */
+  intake?: { sourceId: string; key: string; failed: boolean; repaired?: string[] };
   id: string;
   at: string;
   who: "me" | "ai";
@@ -291,7 +294,7 @@ export const DEFAULT_SETTINGS: Settings = {
   lunch: "12:20-13:20",
   assembly: "08:40-08:50",
   commuteIn: "07:00-08:20",
-  commuteOut: "16:40-18:00",
+  commuteOut: "16:20-18:00",
   periods: ["08:50-09:35", "09:45-10:30", "10:40-11:25", "11:35-12:20", "13:20-14:05", "14:15-15:00", "15:10-15:55"],
   eventMinutes: 30, // 11-11 사용자: 시작만 말한 일정은 30분
   // 일정 3분 전 (11-02 사용자 결정; 기한은 30분 전, 작업 시간은 시작할 때, 루틴은 알람 없음).

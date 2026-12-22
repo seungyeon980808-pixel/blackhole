@@ -146,3 +146,27 @@ describe("the chat input", () => {
     expect(root.querySelector("#bhThread .mrow")).toBeNull();
   });
 });
+
+describe("keyboard search", () => {
+  it("opens a task hidden by a filter, and a late source refresh cannot reopen the results", async () => {
+    const { root } = await mount(base());
+    app!.setView("day", "2026-10-27");
+    root.querySelector<HTMLButtonElement>('[data-tf="imp"]')!.click();
+    expect(root.querySelector('[data-task="t1"]')).toBeNull();
+    const box = root.querySelector<HTMLInputElement>("#bhFind")!;
+    box.focus();
+    box.value = "생기부";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(box.getAttribute("aria-activedescendant")).toEqual("bhResult-0");
+    expect(root.querySelector("#bhResult-0 mark")?.textContent).toBe("생기부");
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await tick();
+    expect(root.querySelector<HTMLElement>("#bhDetail")?.dataset.id).toBe("t1");
+    expect(root.querySelector<HTMLElement>("#bhFindRes")?.hidden).toBe(true);
+    box.focus();
+    box.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape",bubbles:true}));
+    expect(box.getAttribute("aria-expanded")).toBe("false");
+    expect(box.hasAttribute("aria-activedescendant")).toBe(false);
+    expect(root.querySelector<HTMLElement>("#bhDetail")?.dataset.id).toBe("t1");
+  });
+});

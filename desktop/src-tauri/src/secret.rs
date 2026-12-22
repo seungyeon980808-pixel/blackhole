@@ -48,7 +48,7 @@ fn value_like(t: &str, with_key: bool) -> bool {
     let digits = t.chars().filter(char::is_ascii_digit).count();
     let letters = t.chars().filter(|c| c.is_ascii_alphabetic()).count();
     let symbols = t.chars().filter(|c| c.is_ascii_punctuation()).count();
-    if t.starts_with("sk-") || t.starts_with("ghp_") || t.starts_with("AKIA") {
+    if t.starts_with("sk-") || (t.len() > 20 && (t.starts_with("AIza") || t.starts_with("AQ."))) || t.starts_with("ghp_") || t.starts_with("AKIA") {
         return true;
     }
     if with_key {

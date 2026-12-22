@@ -392,6 +392,59 @@ describe("glass look sliders (설정)", () => {
 });
 
 describe("Claude API analyzer in 설정 and without a key", () => {
+  it("previews providers without sending keys and switches explicitly with Enter or an existing key", async () => {
+    const calls: string[] = [];
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const root = await mount({
+      ...memoryAdapter(),
+      claude: async () => ({ analyzer: "claude", model: "claude-haiku-5-5", hasKey: false, monthRequests: 0, monthUsd: 0 }),
+      setClaudeKey: async (key, provider) => {
+        calls.push(provider + (key ? " saved" : " reused"));
+        return { analyzer: provider, model: provider === "gemini" ? "gemini-3.5-flash-lite" : "deepseek-flash", hasKey: true,
+          savedProviders: ["gemini", "deepseek"], monthRequests: 0, monthUsd: 0 };
+      },
+      checkClaude: async (provider) => { calls.push(provider + " checked"); return "연결됨"; },
+      openTarget: async (url) => { calls.push(url); }
+    });
+    const click = (selector: string) => root.querySelector<HTMLButtonElement>(selector)!.click();
+    click("[data-settings]");
+    await tick();
+    click('[data-setg="ai"]');
+    click('[data-ai-provider="deepseek"]');
+    const key = () => root.querySelector<HTMLInputElement>("[data-claude-key]")!;
+    const field = key();
+    expect(document.activeElement).toBe(field);
+    app!.setView("day");
+    expect(key()).toBe(field);
+    key().value = "fake-deepseek-key";
+    key().blur();
+    app!.setView("day");
+    expect(key().value).toBe("fake-deepseek-key");
+    expect(root.innerHTML).not.toContain("fake-deepseek-key");
+    click('[data-ai-provider="gemini"]');
+    expect(key().value).toBe("");
+    expect(calls).toEqual([]);
+    click('[data-claude="issue"]');
+    expect(calls).toEqual(["https://aistudio.google.com/apikey"]);
+    key().value = "fake-gemini-key";
+    key().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await tick();
+    expect(calls.at(-1)).toBe("gemini saved");
+    expect(root.innerHTML).not.toContain("fake-gemini-key");
+    expect(root.textContent).toContain("Gemini 3.5 Flash-Lite");
+    click('[data-claude="check"]');
+    await tick();
+    expect(calls.at(-1)).toBe("gemini checked");
+    click('[data-ai-provider="deepseek"]');
+    click('[data-claude="use"]');
+    await tick();
+    expect(calls.at(-1)).toBe("deepseek reused");
+    expect(root.textContent).toContain("DeepSeek Flash");
+    click('[data-claude="clear"]');
+    click('[data-claude="cancel"]');
+    expect(calls).toHaveLength(4);
+  });
+
   it("keeps the draft and explains when there is no key; the key is pasted, never shown back", async () => {
     const { AnalyzeError } = await import("../src/calendar/adapter");
     let status = { analyzer: "claude", model: "claude-haiku-5-5", hasKey: false, monthRequests: 0, monthUsd: 0 };

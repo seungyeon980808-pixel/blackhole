@@ -21,7 +21,7 @@ const ROUTE_SYSTEM: &str = "너는 교사의 개인 일정 비서 앱이 받은 
 pub fn route_text(text: &str, today: &str) -> Result<Value, String> {
     use crate::worker::runners::ChatModel;
     let config = crate::worker::config::WorkerConfig::from_env().map_err(|e| e.message)?;
-    let chat = crate::worker::claude::ClaudeChat::new(&config.claude_model, "low");
+    let chat = config.api_chat("low").map_err(|e| e.message)?;
     let schema = json!({"type":"object","properties":{"parts":{"type":"array","items":{"type":"object","properties":{
         "kind":{"type":"string","enum":["put","ask","setting"]},"text":{"type":"string"},"question":{"type":"string"},
         "terms":{"type":"array","items":{"type":"string"}},"key":{"type":"string"},"value":{"type":"string"}},"required":["kind","text","question","terms","key","value"]}}},"required":["parts"]});
@@ -51,7 +51,7 @@ const ANSWER_SYSTEM: &str = "너는 교사의 개인 비서다. 아래 기록 �
 pub fn answer_lines(question: &str, lines: &[String], today: &str) -> Result<Value, String> {
     use crate::worker::runners::ChatModel;
     let config = crate::worker::config::WorkerConfig::from_env().map_err(|e| e.message)?;
-    let chat = crate::worker::claude::ClaudeChat::new(&config.claude_model, "low");
+    let chat = config.api_chat("low").map_err(|e| e.message)?;
         let body = format!("오늘: {today}\n기록:\n{}\n\n질문: {question}", lines.join("\n"));
     let schema = json!({"type":"object","properties":{"lines":{"type":"array","items":{"type":"object","properties":{
         "text":{"type":"string"},"ids":{"type":"array","items":{"type":"string"}},"missing":{"type":"boolean"}},"required":["text","ids","missing"]}},

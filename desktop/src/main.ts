@@ -1,7 +1,9 @@
 import "./calendar/styles/fonts.css";
 import "./calendar/styles/base.css";
+import "./calendar/styles/interaction.css";
 import "./calendar/styles/glass.css";
 import "./calendar/styles/doc.css";
+import "./calendar/styles/desktop.css";
 import { mountBlackhole } from "./calendar/app";
 import { memoryAdapter } from "./calendar/memory-adapter";
 import { isTauri, tauriAdapter } from "./adapters/tauri";

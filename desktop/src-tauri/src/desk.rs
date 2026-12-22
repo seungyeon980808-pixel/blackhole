@@ -345,13 +345,16 @@ pub fn inbox_put(desk: tauri::State<'_, Desk>, path: String) -> Result<String, S
     Ok(target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
 }
 
-/// Claude API status for 설정. The key itself is never returned to the page.
+use crate::worker::{claude as ai, provider::Provider};
+
+/// AI service status for 설정. The key itself is never returned to the page.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClaudeStatus {
     analyzer: String,
     model: String,
     has_key: bool,
+    saved_providers: Vec<Provider>,
     month_requests: u64,
     month_usd: f64,
     budget_usd: f64,
@@ -361,14 +364,21 @@ pub struct ClaudeStatus {
 
 fn claude_status_now() -> Result<ClaudeStatus, String> {
     let config = WorkerConfig::from_env().map_err(|e| e.message)?;
-    let has_key = crate::worker::claude::api_key().map_err(|e| e.message)?.is_some();
+    let saved_providers: Vec<_> = [Provider::Claude, Provider::Deepseek, Provider::Gemini].into_iter().filter(|&p| ai::has_key(p)).collect();
+    let (model, has_key) = if config.analyzer == "local" {
+        (config.text_model.clone(), false)
+    } else {
+        let provider = Provider::parse(&config.analyzer).map_err(|e| e.message)?;
+        (provider.endpoint(&config.claude_model).1, saved_providers.contains(&provider))
+    };
     let month = chrono::Local::now().format("%Y-%m").to_string();
     let summary = crate::worker::claude::month_summary(&crate::worker::claude::usage_log_path(), &month);
     let ai = crate::worker::claude::AiSettings::load();
     Ok(ClaudeStatus {
         analyzer: config.analyzer.clone(),
-        model: config.claude_model.clone(),
+        model,
         has_key,
+        saved_providers,
         month_requests: summary.requests,
         month_usd: summary.usd,
         budget_usd: ai.budget_usd,
@@ -380,7 +390,7 @@ fn claude_status_now() -> Result<ClaudeStatus, String> {
 /// 설정: monthly AI budget (USD, 0 = none) and 「간단한 문장은 AI 생략」.
 #[tauri::command]
 pub fn claude_set_options(budget_usd: f64, skip_simple: bool) -> Result<ClaudeStatus, String> {
-    let ai = crate::worker::claude::AiSettings { budget_usd: budget_usd.clamp(0.0, 1000.0), skip_simple };
+    let ai = crate::worker::claude::AiSettings { budget_usd: budget_usd.clamp(0.0, 1000.0), skip_simple, ..ai::AiSettings::read().map_err(|e| e.message)? };
     ai.save().map_err(|e| e.message)?;
     claude_status_now()
 }
@@ -390,28 +400,44 @@ pub fn claude_status() -> Result<ClaudeStatus, String> {
     claude_status_now()
 }
 
-/// Store a pasted key in the macOS keychain only.
+/// Only activate a provider on explicit save or when reusing a stored key.
 #[tauri::command]
-pub fn claude_set_key(key: String) -> Result<ClaudeStatus, String> {
-    crate::worker::claude::store_key(&key).map_err(|e| e.message)?;
+pub fn claude_set_key(key: String, provider: Provider) -> Result<ClaudeStatus, String> {
+    let mut settings = ai::AiSettings::read().map_err(|e| e.message)?;
+    if std::env::var("BLACKHOLE_ANALYZER").is_ok_and(|s| !s.trim().is_empty() && s != provider.id()) {
+        return Err("환경 변수 BLACKHOLE_ANALYZER로 사용할 서비스가 고정돼 있습니다.".into());
+    }
+    if key.trim().is_empty() {
+        ai::required_key(provider).map_err(|e| e.message)?;
+    } else {
+        if std::env::var(provider.key_env()).is_ok_and(|s| !s.trim().is_empty()) {
+            return Err("환경 변수에 지정된 키가 우선합니다. 환경 변수를 먼저 해제해 주세요.".into());
+        }
+        ai::store_key(provider, &key).map_err(|e| e.message)?;
+    }
+    settings.provider = Some(provider);
+    settings.save().map_err(|e| e.message)?;
     claude_status_now()
 }
 
 #[tauri::command]
-pub fn claude_clear_key() -> Result<ClaudeStatus, String> {
-    crate::worker::claude::clear_key().map_err(|e| e.message)?;
+pub fn claude_clear_key(provider: Provider) -> Result<ClaudeStatus, String> {
+    if std::env::var(provider.key_env()).is_ok_and(|s| !s.trim().is_empty()) {
+        return Err("환경 변수에 지정된 키는 앱에서 삭제할 수 없습니다.".into());
+    }
+    ai::clear_key(provider).map_err(|e| e.message)?;
     claude_status_now()
 }
 
-/// 「연결 확인」: one free request (model lookup) with the stored key.
+/// Model metadata lookup only, no calendar data or generation.
 #[tauri::command]
-pub async fn claude_check() -> Result<String, String> {
-    blocking(|| {
+pub async fn claude_check(provider: Provider) -> Result<String, String> {
+    blocking(move || {
         let config = WorkerConfig::from_env()?;
-        let key = crate::worker::claude::api_key()?.ok_or_else(|| WorkerError::new(ErrorCode::ApiKeyMissing, "Claude API 키가 없습니다."))?;
-        let url = std::env::var("BLACKHOLE_CLAUDE_URL").unwrap_or_else(|_| crate::worker::claude::DEFAULT_URL.into());
-        crate::worker::claude::check_key(&url, &key, &config.claude_model)?;
-        Ok(format!("연결됨 · {} · {}", config.claude_model, chrono::Local::now().format("%H:%M")))
+        let (base, model) = provider.endpoint(&config.claude_model);
+        let key = ai::required_key(provider)?;
+        ai::check_key(provider, &base, &key, &model)?;
+        Ok(format!("연결됨 · {} · {}", model, chrono::Local::now().format("%H:%M")))
     })
     .await
     .map_err(|e| e.message)

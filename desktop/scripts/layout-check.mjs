@@ -95,6 +95,21 @@ try {
           const W = window.innerWidth;
           const H = window.innerHeight;
           const out = named.filter((x) => x.l < -1 || x.t < -1 || x.r > W + 1 || x.b > H + 1).map((x) => `${x.name}(${Math.round(x.l)},${Math.round(x.t)},${Math.round(x.r)},${Math.round(x.b)})`);
+          // The panel can fit while an individual star or range button is clipped.
+          for (const button of document.querySelectorAll(".ups .quiet-choice, .ups .ulater")) {
+            const b = box(button);
+            const group = box(button.closest(".ph"));
+            const panel = box(button.closest(".ups"));
+            if (!b.w || b.l < Math.max(group.l, panel.l) - 1 || b.r > Math.min(group.r, panel.r) + 1 ||
+                b.t < group.t - 1 || b.b > group.b + 1) {
+              out.push(`주요 일정 단추 잘림(${button.title || button.textContent})`);
+            }
+          }
+          for (const row of document.querySelectorAll(".tl .task[data-task]")) {
+            const due = row.querySelector(".rem"), star = row.querySelector(".star");
+            if (due && star && box(due).r > box(star).l+1 && box(due).t < box(star).b && box(due).b > box(star).t)
+              out.push("할 일 기한과 중요 표시 겹침");
+          }
           const overlap = [];
           for (let i = 0; i < named.length; i++) {
             for (let j = i + 1; j < named.length; j++) {
@@ -124,7 +139,7 @@ try {
           return { out, overlap, edge, scroll, fill, mode: document.querySelector(".bh.side") ? "옆 대화" : document.querySelector(".bh.panel-closed") ? "접힘" : "서랍" };
         });
         const tag = `${view}-${theme}-${w}x${h}-${chat}`;
-        await page.screenshot({ path: join(OUT, `${tag}.png`) });
+        if (process.env.LAYOUT_SCREENSHOTS !== "0") await page.screenshot({ path: join(OUT, `${tag}.png`) });
         // Too narrow for the panel and the chat 「open」: the drawer slides in and stays inside the window.
         if (r.mode === "서랍" && chat === "open" && view === "day") {
           await page.click('[data-panel="open"]');
@@ -134,7 +149,7 @@ try {
             return b.left >= -1 && b.right <= innerWidth + 1 && b.top >= -1 && b.bottom <= innerHeight + 1 && b.width > 200 ? "" : `서랍이 창 밖 (${Math.round(b.left)},${Math.round(b.top)},${Math.round(b.right)},${Math.round(b.bottom)})`;
           });
           if (d) r.out.push(d);
-          await page.screenshot({ path: join(OUT, `${tag}-drawer.png`) });
+          if (process.env.LAYOUT_SCREENSHOTS !== "0") await page.screenshot({ path: join(OUT, `${tag}-drawer.png`) });
         }
         // 상세 편집 panel open (a click on a box on the day table): inside the window; where the chat
         // panel can sit it takes that place and covers none of the day's parts.
@@ -158,7 +173,7 @@ try {
           });
           r.out.push(...d.filter((x) => !x.startsWith("겹침")));
           r.overlap.push(...d.filter((x) => x.startsWith("겹침")).map((x) => x.slice(4)));
-          await page.screenshot({ path: join(OUT, `${tag}-detail.png`) });
+          if (process.env.LAYOUT_SCREENSHOTS !== "0") await page.screenshot({ path: join(OUT, `${tag}-detail.png`) });
           // 「닫기」를 누르면 화면에서도 사라져 대화 칸이 다시 보여야 함.
           await page.click("#bhDetail .dclose2");
           await page.waitForTimeout(250);

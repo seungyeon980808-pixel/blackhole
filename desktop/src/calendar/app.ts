@@ -1,9 +1,11 @@
+import { alarmSummary, requestedDays, explicitAlarm } from "./intake-check";
+import { captureRedo, dayOf, insertCopy, place, plusWeek, restoreRow, type Timed } from "./edit-operations";
 /**
  * mountBlackhole: the calendar app (month · week · day, composer, chat, alarms, print).
  * Platform work goes through the adapter, so this module runs unchanged in the desktop
  * window, a browser and the phone WebView.
  */
-import { AnalyzeError, type AnalyzeInput, type BlackholeAdapter, type RoutePart, type BoardOptions, type ClaudeStatus, type DeskStatus, type GoogleCalendars, type InboxStatus, type MessengerStatus, type PutItem } from "./adapter";
+import { AnalyzeError, type AnalyzeInput, type BlackholeAdapter, type RoutePart, type BoardOptions, type AiProvider, type ClaudeStatus, type DeskStatus, type GoogleCalendars, type InboxStatus, type MessengerStatus, type PutItem } from "./adapter";
 import { looksSecret } from "./secret";
 import { answer as answerQuestion, AskIndex, checkLines, classify, docsOf, gather, keepInSpan, KIND_LABEL, lineOf, wantsAll, wantsRoute, whenOf, WINDOWS, type AskDoc, type AskHit, type AskSources } from "./ask";
 import { addDays, DOW_MON, fromStamp, hm, mins, mon0, nowHM, pad, parseDay, stamp, ymd } from "./dates";
@@ -16,6 +18,7 @@ import {
   anchorRelativeDates, applyAction, cancelEntry, describe, type Applied, draftFromText, draftsOf, findEntry, log, markFired, missedAlarms, newId, refineDrafts, rekey, retimeReminders, upcomingAlarms, type Alarm,
   liveEvents,
 } from "./store";
+import { focusView } from "./views/focus";
 import { EFFORTS, effortOf, hourPieces, phoneToday, priorityView, todayView, type TodayOpts } from "./views/today";
 import { checksBar, dictationFixes, duplicates, ICON, linkIcon, memoList, memoRows, resultCard, tipHTML, type Ctx, type ThemeView, type ViewName } from "./views/common";
 import { detailHTML } from "./views/detail";
@@ -125,10 +128,14 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   /** Right-hand chat panel (desktop): open unless the user folded it; width in px. Remembered. */
   const sideCapable = adapter.origin !== "휴대폰";
   let sidePref = true;
-  let panelW = 290;
+  const recommendedPanel = () => Math.min(410, Math.max(290, Math.round(root.clientWidth * .21)));
+  let autoPanel = true;
+  let panelW = recommendedPanel();
   try {
     sidePref = localStorage.getItem("bh-panel") !== "closed";
-    panelW = Math.max(PANEL_MIN, Math.min(PANEL_MAX, Number(localStorage.getItem("bh-panel-w")) || 290));
+    const savedWidth = Number(localStorage.getItem("bh-panel-w"));
+    autoPanel = !savedWidth;
+    if (savedWidth) panelW = Math.max(PANEL_MIN, Math.min(PANEL_MAX, savedWidth));
   } catch {
     /* defaults */
   }
@@ -175,6 +182,57 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   let pastedText = "";
   let claude: ClaudeStatus | null = null;
   let claudeLine = "";
+  let providerDraft: AiProvider | null = null;
+  let aiBusy = false;
+  let checkingProvider: AiProvider | null = null;
+  const aiChecks = new Map<string, { ok: boolean; message: string; time: string }>();
+  function showService() {
+    const button = root.querySelector<HTMLButtonElement>("[data-service]");
+    if (!button) return;
+    const provider = claude?.analyzer ?? "";
+    const check = aiChecks.get(provider);
+    const name = provider === "local" ? "로컬" : services[provider as AiProvider]?.label ?? "AI";
+    const offline = navigator.onLine === false;
+    const spent = !!claude?.budgetUsd && claude.monthUsd >= claude.budgetUsd;
+    const label = !claude ? "상태 확인" : provider === "local" ? "사용 중" :
+      offline ? "오프라인" : !claude.hasKey ? "키 필요" : spent ? "예산 소진" :
+      checkingProvider === provider ? "확인 중" : !check ? "키 저장됨" :
+      check.ok ? `확인 ${check.time}` : "확인 필요";
+    button.textContent = `${name} · ${label}`;
+    button.setAttribute("aria-label",button.textContent+" · AI 설정");
+    button.title = [button.textContent, claude?.model, check?.message, "AI 서비스 선택 및 연결 확인"].filter(Boolean).join(" · ");
+    button.dataset.state = !claude || provider === "local" ? "idle" :
+      offline || !claude.hasKey || spent || check?.ok === false ? "warn" :
+      check?.ok ? "ok" : "idle";
+  }
+  function openService() {
+    if (!adapter.claude) return;
+    closeFind();
+    if (settingsOpen && setGroup === "ai") {
+      root.querySelector<HTMLElement>('[data-setg="ai"]')?.focus();
+      return;
+    }
+    resetAiPanel();
+    settingsOpen = true;
+    setGroup = "ai";
+    renderSettings();
+    root.querySelector<HTMLElement>('[data-setg="ai"]')?.focus();
+    if (!claude) void loadCalendars();
+  }
+  let aiConfirmClear = false;
+  const services = {
+    claude: { label: "Claude", model: "Claude", url: "https://console.anthropic.com/settings/keys" },
+    deepseek: { label: "DeepSeek", model: "DeepSeek Flash", url: "https://platform.deepseek.com/api_keys" },
+    gemini: { label: "Gemini", model: "Gemini 3.5 Flash-Lite", url: "https://aistudio.google.com/apikey" }
+  };
+  const chosenProvider = (): AiProvider => providerDraft ?? (claude?.analyzer === "deepseek" || claude?.analyzer === "gemini" ? claude.analyzer : "claude");
+  function resetAiPanel() {
+    const input = root.querySelector<HTMLInputElement>("[data-claude-key]");
+    if (input) input.value = "";
+    providerDraft = null;
+    aiConfirmClear = false;
+    claudeLine = "";
+  }
   let desk: DeskStatus | null = null;
   let deskLine = "";
   let guideOpen = false;
@@ -187,8 +245,11 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   /** The month the 상세 편집 date picker shows (null: the entry's own month). */
   let detailMonth: string | null = null;
   /** 오늘 화면: 업무 08–17 / 하루 전체, and the to-do filter chip (both remembered). */
+  let focusedDay = false;
   const today: TodayOpts = { range: "work", filter: "all", upRange: 60 };
+  try { today.usedGrid = localStorage.getItem("bh-grid-used")==="1"; } catch {}
   try {
+    today.school = !adapter.recordAction && localStorage.getItem("bh-school") === "on";
     if (localStorage.getItem("bh-dayrange") === "all") today.range = "all";
     const ur = Number(localStorage.getItem("bh-uprange"));
     if (ur === 30 || ur === 120) today.upRange = ur;
@@ -213,7 +274,14 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   let guideLines: Record<string, string> = {};
   let toastTimer: number | undefined;
   /** ⌘Z: the last hand-made changes, newest last (check · uncheck · cancel · a new entry). */
-  const undoStack: { label: string; run: () => void }[] = [];
+  type Change = { label: string; run: () => void };
+  const undoStack: Change[] = [];
+  const redoStack: { undo: Change; apply: () => void }[] = [];
+  function record(change: Change): void {
+    redoStack.length = 0;
+    undoStack.push(change);
+    if (undoStack.length > 30) undoStack.shift();
+  }
   /** A sentence waiting for 「비밀로 저장할까요?」. */
   let secretAsk: string | null = null;
   /** 「알람 시험」 alarms, scheduled with the real ones. */
@@ -223,9 +291,11 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       gcal = g ?? null;
       board = b ?? null;
       messenger = m ?? null;
+      if (c && claude && (c.model !== claude.model || c.hasKey !== claude.hasKey)) aiChecks.delete(c.analyzer);
       claude = c ?? null;
+      showService();
       desk = d ?? desk;
-      if (settingsOpen) renderSettings();
+      if (settingsOpen) refreshSettings();
       if (guideOpen) renderGuide();
     });
   (window as unknown as { blackholeCalendars?: () => void }).blackholeCalendars = () => void loadCalendars();
@@ -238,6 +308,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
    */
   const publishNow = () => {
     shareTimer = undefined;
+    if (saveProblem || pendingWrites) return;
     const shared = sharedFrom(s, stamp(clock()));
     const body = JSON.stringify({ ...shared, exportedAt: "" });
     if (body === lastShared) return;
@@ -248,21 +319,51 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       lastShared = "";
     });
   };
-  let saveWarnAt = 0;
-  /** Writes the calendar; a failure is said (at most once a minute), a file that could not be read is never written over. */
-  const persist = async (): Promise<void> => {
-    if (unreadable) return toast(`저장하지 않았어요 · ${unreadable} · 블랙홀을 다시 열어 주세요`);
-    await adapter.save(s).catch((e: unknown) => {
-      console.error("저장 실패", e);
-      if (Date.now() - saveWarnAt > 60_000) {
-        saveWarnAt = Date.now();
-        toast(`저장하지 못했어요 · ${friendlyError(e)}`);
+  // Serialize writes. Keep the working copy and the last durable alarms after a failure.
+  let writeTail = Promise.resolve();
+  let pendingWrites = 0;
+  let savedTimer = 0;
+  let alarmsPending = false;
+  let saveProblem = "";
+  function showSaveProblem(): void {
+    const banner = root.querySelector<HTMLElement>("#bhUnsaved");
+    if (!banner) return;
+    banner.hidden = !saveProblem;
+    banner.querySelector("span")!.textContent = saveProblem;
+    banner.querySelector("button")!.hidden = !!unreadable;
+  }
+  function persist(): Promise<void> {
+    pendingWrites++;
+    writeTail = writeTail.then(async () => {
+      try {
+        if (unreadable) throw new Error(unreadable);
+        await adapter.save(s);
+        saveProblem = "";
+        const saved = root.querySelector<HTMLElement>("[data-save-state]");
+        if (saved && pendingWrites === 1) {
+          saved.textContent = "저장됨";
+          window.clearTimeout(savedTimer);
+          savedTimer = window.setTimeout(() => { saved.textContent = ""; },1800);
+        }
+      } catch (e) {
+        saveProblem = unreadable ? "저장 중지 · 파일을 확인하고 앱을 다시 열어 주세요" :
+          "저장 실패 · 변경 내용이 이 창에만 있어요. 닫기 전에 다시 저장하세요. " + friendlyError(e);
+        const saved = root.querySelector<HTMLElement>("[data-save-state]");
+        if (saved) saved.textContent = "";
+        const box = root.querySelector<HTMLElement>("#bhToast");
+        if (box) box.hidden = true;
+      } finally {
+        pendingWrites--;
+        showSaveProblem();
+        if (alarmsPending && !pendingWrites && !saveProblem) syncAlarms();
       }
     });
-  };
+    return writeTail;
+  }
   const save = async () => {
     dataVer++;
     await persist();
+    if (saveProblem || pendingWrites) return;
     if (adapter.publishShared && s.settings.sharePhone && shareTimer === undefined) {
       const wait = Math.max(1500, lastSharedAt + SHARE_GAP_MS - Date.now());
       shareTimer = window.setTimeout(publishNow, wait);
@@ -302,10 +403,11 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     applyZoom();
     void adapter.setLook?.(s.settings.theme, s.settings.mode).catch(() => undefined);
     root.innerHTML = `${theme().shell(c)}
-      <section class="chatsheet" id="bhChat" aria-label="대화 기록"><div class="resizer" data-resize role="separator" aria-orientation="vertical" aria-label="대화 패널 폭" tabindex="0"></div><div class="grab" data-drag="close" role="button" tabindex="0" aria-label="대화 기록 닫기"><i></i></div><div class="sheethead">대화 기록</div><div class="panelbar"><b>대화</b><span class="sp"></span><button class="ib" data-panel="close" title="대화 접기 (⌘L)" aria-label="대화 패널 접기">${ICON.fold}</button></div><div id="bhChecks"></div><div class="thread" id="bhThread" aria-live="polite"></div><div class="sheetcomp" id="bhChatComp"></div></section>
+      <section class="chatsheet" id="bhChat" aria-label="대화 기록"><div class="resizer" data-resize role="separator" aria-orientation="vertical" aria-label="대화 패널 폭" tabindex="0"></div><div class="grab" data-drag="close" role="button" tabindex="0" aria-label="대화 기록 닫기"><i></i></div><div class="sheethead">대화 기록</div><div class="panelbar"><b>대화</b><span class="sp"></span>${adapter.claude && !adapter.recordAction ? '<button type="button" data-service aria-haspopup="dialog">AI 설정</button>' : ""}<button class="ib" data-panel="close" title="대화 접기 (⌘L)" aria-label="대화 패널 접기">${ICON.fold}</button></div><div id="bhChecks"></div><div class="thread" id="bhThread" aria-live="polite"></div><div class="sheetcomp" id="bhChatComp"></div></section>
       <div class="settings" id="bhSettings" role="dialog" aria-label="설정" hidden></div>
       <div class="settings guide" id="bhGuide" role="dialog" aria-label="처음 쓰기" hidden></div>
       <div class="alarm" id="bhAlarm" aria-live="assertive"></div>
+      <div id="bhUnsaved" role="alert" hidden><span></span><button data-retry-save>다시 저장</button></div>
       <div class="toast" id="bhToast" role="status" aria-live="polite" hidden></div>
       <div class="pop" id="bhPop" role="dialog" aria-label="항목" hidden></div>
       <aside class="dpanel" id="bhDetail" role="dialog" aria-label="상세 편집" hidden></aside>
@@ -314,6 +416,25 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       <div class="ctxm pick" id="bhPick" role="dialog" aria-label="날짜 고르기" hidden></div>
       <div class="findres" id="bhFindRes" role="listbox" aria-label="찾은 것" hidden></div>
       <input type="file" id="bhFile" hidden accept="image/*,.heic,.pdf,.hwp,.hwpx,.docx,.xlsx,.txt,.md,.csv,.wav">`;
+    if (!adapter.recordAction) {
+      root.querySelector("[data-print]")?.insertAdjacentHTML("beforebegin",
+        `<button class="${s.settings.theme === "glass" ? "nb" : "btn"}" data-new-event aria-haspopup="dialog" aria-label="일정 추가" title="일정 추가 (⇧⌘N)">＋<span>일정</span></button>`);
+    }
+    if (!adapter.recordAction) {
+      const print = root.querySelector<HTMLButtonElement>("[data-print]")!;
+      print.insertAdjacentHTML("beforebegin", `<button type="button" class="more-trigger ${print.className}" data-more aria-expanded="false" aria-controls="bhMore" title="더보기 · 인쇄 및 명령" aria-label="더보기">⋯</button>`);
+      root.insertAdjacentHTML("beforeend", `<div id="bhMore" role="group" aria-label="더보기" hidden>
+        <button data-focus-day>집중 모드</button>
+        <button data-school-settings>학교 시간 설정</button>
+        <button data-commands>명령 검색 <kbd>⌘K</kbd></button>
+        ${adapter.claude ? '<button data-ai-settings>AI 설정 및 연결 확인</button>' : ""}
+        <button data-rebalance>대화창 추천 너비 복원</button>
+      </div>`);
+      root.querySelector(".find")?.insertAdjacentHTML("afterend", '<span data-save-state role="status"></span>');
+      print.className = "";
+      print.innerHTML = "인쇄 <kbd>⌘P</kbd>";
+      root.querySelector("#bhMore")!.prepend(print);
+    }
     if (sideCapable) {
       // 「대화」 in the header: shows the folded panel again (the panel has 「접기」 itself).
       const set = root.querySelector<HTMLElement>("[data-settings]");
@@ -340,14 +461,16 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
 
   function sideOn(): boolean {
     // The 상세 편집 panel takes the chat panel's place: a folded chat makes room for it while it is open.
-    return sideCapable && (sidePref || detailId !== null) && wideEnough();
+    return sideCapable && !focusedDay && (sidePref || detailId !== null) && wideEnough();
   }
 
   /** Opens (id) or closes (null) the 상세 편집 panel; a folded chat panel's room opens and closes with it. */
+  let compactAt: DOMRect | null = null;
   function setDetail(id: string | null): void {
+    if (!id) compactAt = null;
     if (id !== detailId) detailMonth = null;
     detailId = id;
-    if (sideCapable && !sidePref) relayout();
+    if (sideCapable && !sidePref && !focusedDay) relayout();
     else renderDetail();
   }
 
@@ -410,13 +533,16 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     el.style.height = `${Math.min(el.scrollHeight || line, line * 6 + 10)}px`;
   }
 
+  let drawerDraft = "";
   function renderComposer(): void {
     const c = ctx();
     const comp = root.querySelector<HTMLElement>("#bhComp");
     const chatComp = root.querySelector<HTMLElement>("#bhChatComp");
     const keep = (id: string) => root.querySelector<HTMLInputElement>(`#${id}`)?.value ?? "";
     const v1 = keep("bhIn");
-    const v2 = keep("bhChatIn");
+    const v2 = root.querySelector("#bhChatIn") ? keep("bhChatIn") : drawerDraft;
+    // Returning from focus or widening the window removes the drawer's second input.
+    drawerDraft = side && v1 ? v2 : "";
     // Typing goes on where it was: redrawing the box (busy, a voice button) must not drop the cursor.
     const was = document.activeElement instanceof HTMLTextAreaElement && root.contains(document.activeElement) ? document.activeElement : null;
     const focused = was && (was.id === "bhIn" || was.id === "bhChatIn") ? { id: was.id, at: was.selectionStart, to: was.selectionEnd } : null;
@@ -430,11 +556,11 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     }
     const i1 = root.querySelector<HTMLInputElement>("#bhIn");
     const i2 = root.querySelector<HTMLInputElement>("#bhChatIn");
-    if (i1) i1.value = v1;
+    if (i1) i1.value = side && !v1 ? v2 : v1;
     if (i2) i2.value = v2;
     if (i1) growBox(i1);
     if (i2) growBox(i2);
-    const back = focused && root.querySelector<HTMLTextAreaElement>(`#${focused.id}`);
+    const back = focused && root.querySelector<HTMLTextAreaElement>(`#${side && !v1 ? "bhIn" : focused.id}`);
     if (back) {
       back.focus();
       back.setSelectionRange(focused.at, focused.to);
@@ -453,10 +579,19 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     return "";
   }
 
+  function redo(): void {
+    const change = redoStack.pop();
+    if (!change) return toast("다시 실행할 변경이 없어요");
+    change.apply();
+    undoStack.push(change.undo);
+    void act(() => undefined);
+    toast(`다시 실행했어요 · ${change.undo.label}`, undefined, true);
+  }
+
   function undo(): void {
     const u = undoStack.pop();
     if (!u) return toast("되돌릴 것이 없어요");
-    u.run();
+    redoStack.push({ undo: u, apply: captureRedo(s, u.run) });
     toast(`되돌렸어요: ${u.label}`);
   }
 
@@ -467,7 +602,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   function toast(msg: string, undoRef?: string, canUndo = !!undoRef): void {
     if (undoRef) {
       const x = findEntry(s, undoRef);
-      if (x) undoStack.push({ label: `「${x.title}」 넣기`, run: () => userAction({ type: "cancel", ref: undoRef }, true, false) });
+      if (x) record({ label: `「${x.title}」 넣기`, run: () => userAction({ type: "cancel", ref: undoRef }, true, false) });
       else canUndo = false;
       // The chat card (panel) or the line above the input already says it, with its buttons: no second copy.
       const inPanel = side && s.chat.slice(-3).some((m) => m.refs?.includes(undoRef));
@@ -513,12 +648,80 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     return text === m.text ? m : { ...m, text };
   }
 
+  function intakeInfo(m: ChatMessage) {
+    const source = s.chat.find(x => x.id === m.intake?.sourceId);
+    if (!source || source.kind === "file" || !m.intake) return;
+    const at = fromStamp(source.at);
+    const days = requestedDays(source.text,at);
+    const parsed = parseDraft(source.text,at,s.settings);
+    const alarm = explicitAlarm(source.text);
+    const rows = collect([...(m.refs ?? []), ...(m.intake.repaired ?? [])]);
+    const missing = days.filter(d => !rows.some(x => dayOf(x) === d && !(x.kind === "task" && x.noDue)));
+    const time = rows.find(x => x.kind === "event" && x.start);
+    // Do not spread a misread AI time to the other days.
+    const starts = source.text.match(/(?:오전|오후)?\s*\d{1,2}(?:시(?:\s*\d{1,2}분)?|:\d{2})(?!\s*에?\s*알[람림])/g) ?? [];
+    const stated = starts.length === 1 && parsed.hasTime ? parsed.time : null;
+    const start = stated ?? (time?.kind === "event" ? time.start : parsed.hasTime ? parsed.time : null);
+    const lead = parsed.remindBefore ?? (alarm && start && mins(start) >= mins(alarm) ? mins(start) - mins(alarm) : undefined);
+    return {rows,days,missing,parsed,source,alarm,start,lead,stated};
+  }
+  function checkIntake(m: ChatMessage): string {
+    if (!m.intake || adapter.recordAction) return "";
+    const info = intakeInfo(m);
+    if (!info) return "";
+    const {rows,days,missing,parsed} = info;
+    const multi = days.length >= 2;
+    if (!multi && !m.intake.failed && rows.length < 2 && parsed.remindBefore === undefined && !info.alarm) return "";
+    const id = escapeHtml(m.id);
+    const result = rows.map(x => {
+      const time = x.kind === "event" ? x.start ?? "종일" : x.dueTime ?? "시각 없음";
+      const day = x.kind === "task" && x.noDue ? "날짜 없음" : theme().fd(dayOf(x));
+      const mismatch = info.stated && info.stated !== time ? ` · 요청 시각 ${info.stated} 확인 필요` : "";
+      const alarm = alarmSummary(x,parsed.remindBefore,info.alarm) + mismatch;
+      return `<button class="check-row" data-go-result="${escapeHtml(x.id)}">${escapeHtml(day)} ${escapeHtml(time)} · ${escapeHtml(x.title)}<small>${escapeHtml(alarm)}</small></button>`;
+    }).join("");
+    const count = multi ? `요청 날짜 ${days.length}개 · 일치 ${days.length-missing.length}개` : `일정·할 일 ${rows.length}건`;
+    const alert = missing.length ? `<p>날짜 확인 필요 · ${missing.map(theme().fd).join(", ")}</p>` : "";
+    const repair = missing.length || (m.intake.failed && !rows.length);
+    const own = rows.filter(x => x.srcKey === m.intake!.key || m.intake?.repaired?.includes(x.id));
+    return `<section class="check-intake" data-intake="${id}"><strong>${count}</strong>${result}${alert}
+      <div>${rows.length ? '<button data-review="edit">전체 수정</button>' : ""}
+      ${repair ? `<button data-review="repair">${missing.length ? "누락 수정" : "직접 등록"}</button>` : ""}
+      ${m.intake.failed ? '<button data-review="source">원문 편집</button>' : ""}
+      ${own.length ? '<button data-review="undo">이번 등록 취소</button>' : ""}</div></section>`;
+  }
+  function reviewIntake(id:string, action:string): void {
+    const m = s.chat.find(x => x.id === id);
+    if (!m?.intake) return;
+    const info = intakeInfo(m);
+    if (!info) return;
+    const { rows,source,parsed,missing } = info;
+    if (action === "edit") return bulkEdit(rows);
+    if (action === "undo") {
+      const own = rows.filter(x => x.srcKey === m.intake!.key || m.intake?.repaired?.includes(x.id));
+      if (own.length) changeRows(own,"등록 취소", x => { x.gone = true; });
+      return;
+    }
+    if (action === "source") {
+      const box = sheet("원문 편집",`<textarea aria-label="원문" rows="6">${escapeHtml(source.text)}</textarea><p>기존 항목은 유지되며, 선택한 내용을 새 일정의 제목으로 가져옵니다.</p><footer><button>제목으로 사용</button></footer>`);
+      box.querySelector<HTMLButtonElement>("footer button")!.onclick = () => {
+        const input = box.querySelector("textarea")!;
+        const title = input.value.slice(input.selectionStart,input.selectionEnd) || input.value;
+        if (!title.trim()) return;
+        box.close();
+        newEventDialog(undefined,{title,days:missing,message:m,lead:info.lead,at:info.start});
+      };
+      return;
+    }
+    newEventDialog(undefined,{title:rows[0]?.title ?? parsed.title,days:missing,message:m,lead:info.lead,at:info.start});
+  }
   function renderChat(): void {
     const el = root.querySelector<HTMLElement>("#bhThread");
     if (!el) return;
     const c = ctx();
     let day = "";
     let h = "";
+    root.classList.toggle("chat-used",s.chat.some(m=>m.who!=="ai"));
     const shown = s.chat.slice(-CHAT_SHOWN).map(shownMsg).filter((m): m is ChatMessage => !!m);
     // Same speaker in the same minute: one group (tighter, the time and source once under the last).
     const same = (a?: ChatMessage, b?: ChatMessage) => !!a && !!b && a.who === b.who && a.at.slice(0, 16) === b.at.slice(0, 16);
@@ -531,7 +734,12 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       let b = theme().bubble(c, m);
       // Same speaker, same minute: tighter, and the time only on the first of them.
       if (same(shown[i - 1], m) && shown[i - 1].at.slice(0, 10) === d) b = b.replace('class="bub ', 'class="bub cont ').replace(/<span class="btime"[^>]*>[^<]*<\/span>/, '<span class="btime"></span>');
-      h += b;
+      if (!document.documentElement.classList.contains("phone") && m.who==="ai" && (m.error || m.text.startsWith("AI로 정리하지 못했어요")) &&
+          i < shown.length-1 && !m.choice && !m.intake && !m.refs?.length && !m.hits?.length && !m.undo)
+        b = `<details class="chat-error"><summary>이전 오류 보기 · ${escapeHtml(m.at.slice(11,16))}</summary>${b}</details>`;
+      if (i && shown[i-1].at.slice(0,16) === m.at.slice(0,16) && m.who==="me")
+        b = b.replace('class="btime"', 'class="btime repeat"');
+      h += b + checkIntake(m);
     });
     // Nothing yet (안 A): three grey lines of what one can type.
     if (!s.chat.length) h = `<div class="chat-empty"><div>「내일 3시 치과」 → 일정</div><div>「치과 언제야?」 → 답</div><div>「메모 차 번호 …」 → 기억</div></div>`;
@@ -555,7 +763,79 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     return next ? `지금 ${now} · 다음 ${next.at} ${next.title}` : `지금 ${now}`;
   }
 
+  // Do not replace the click target when blur triggers a save during a pointer press.
+  let holdingControl = false;
+  let queuedDraw = false;
+  let composingTask = false;
+  root.addEventListener("compositionstart", e => {
+    if ((e.target as Element).matches(".task-entry input")) composingTask = true;
+  });
+  root.addEventListener("compositionend", () => {
+    composingTask = false;
+    if (queuedDraw) window.setTimeout(() => { if (queuedDraw) render(); }, 0);
+  });
+  const releaseControl = () => {
+    holdingControl = false;
+    if (queuedDraw) window.setTimeout(() => { if (queuedDraw) render(); }, 0);
+  };
+  root.addEventListener("pointerdown", (e) => {
+    holdingControl = e.button === 0 && !!(e.target as Element).closest("#bhDetail, #bhMain, .bar, .tool");
+  }, true);
+  window.addEventListener("pointerup", releaseControl);
+  window.addEventListener("pointercancel", releaseControl);
+  window.addEventListener("blur", releaseControl);
+  // Keep one transition per element. A fast second navigation supersedes the first.
+  const moving = new WeakMap<Element, Animation>();
+  const motion = (el: Element | null, frames: Keyframe[], duration: number) => {
+    if (!el?.animate) return;
+    moving.get(el)?.cancel();
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const anim = el.animate(frames, { duration, easing: "cubic-bezier(.18,.8,.25,1)" });
+    moving.set(el, anim);
+    return anim;
+  };
+  const reveal = (el: Element | null, transform: string, duration = 170) =>
+    motion(el, [{ transform, opacity:.72 }, { transform:"none", opacity:1 }], duration);
+  let shownView: ViewName | undefined;
+  let shownDay = "";
+  let shownFocus = false;
+  let shownSide = false;
+  let highlight = "";
+  function transitions(main: HTMLElement): void {
+    const day = ymd(cur);
+    const depth = (name: ViewName) => name === "day" ? 2 : name === "week" ? 1 : 0;
+    if (shownView) {
+      if (shownView !== view || shownFocus !== focusedDay) {
+        const zoom = depth(view) + Number(focusedDay) - depth(shownView) - Number(shownFocus);
+        reveal(main, zoom ? `scale(${zoom > 0 ? .982 : 1.014})` : "translateY(6px)", 200);
+      } else if (shownDay !== day) {
+        const dir = shownDay < day ? 1 : -1;
+        reveal(main, `translateX(${dir*15}px)`, 180);
+        reveal(root.querySelector("#bhTitle"), `translateX(${dir*5}px)`, 145);
+      } else if (shownSide !== side && !side) {
+        reveal(main, "translateX(-6px)");
+      }
+      if (side && !shownSide && !detailId) reveal(root.querySelector("#bhChat .thread"), "translateX(10px)");
+    }
+    shownView = view;
+    shownDay = day;
+    shownFocus = focusedDay;
+    shownSide = side;
+    if (highlight) {
+      main.querySelectorAll<HTMLElement>("[data-ev]").forEach(el => {
+        if (el.dataset.ev === highlight) motion(el,[
+          { outline:"2px solid var(--slot-line)", filter:"brightness(1.3)", transform:"translateY(-2px)" },
+          { outline:"2px solid transparent",filter:"brightness(1)",transform:"none" }],600);
+      });
+      highlight = "";
+    }
+  }
   function render(): void {
+    if (holdingControl || composingTask) { queuedDraw = true; return; }
+    queuedDraw = false;
+    if (view !== "day" && focusedDay) return dayFocus(false);
+    showSaveProblem();
+    if (cue.isConnected && !dt) clearGhost();
     const c = ctx();
     const t = theme();
     const nNotes = s.notes.filter((n) => !n.gone && (s.settings.showSamples || !n.sample)).length;
@@ -574,7 +854,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     // The day is the 「오늘」 layout (user-approved plan) in both themes; the phone stacks it.
     // The phone: 시안 가 — one scrolling 「오늘」 (now·next → to-dos → today's list → upcoming; the table on request).
     const phone = document.documentElement.classList.contains("phone");
-    const custom = view === "day" && phone ? checksBar(c, t.fd) + phoneToday(c, today, t.fd) : view === "day" ? todayView(c, today, t.fd, side ? "" : checksBar(c, t.fd)) : view === "pri" ? priorityView(c, t.fd) : view === "week" ? t.week(c) : view === "memo" ? memoList(c, t.fd, memoQuery) : null;
+    const custom = view === "day" && phone ? checksBar(c, t.fd) + phoneToday(c, today, t.fd) : focusedDay ? focusView(c, t.fd) : view === "day" ? todayView(c, today, t.fd, side ? "" : checksBar(c, t.fd)) : view === "pri" ? priorityView(c, t.fd) : view === "week" ? t.week(c) : view === "memo" ? memoList(c, t.fd, memoQuery) : null;
     if (custom === null) {
       let host = main.querySelector<HTMLElement>(":scope > .fchost");
       if (!host) {
@@ -582,24 +862,63 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
         host = main.querySelector<HTMLElement>(".fchost")!;
       }
       host.classList.toggle("g", s.settings.theme === "glass");
-      fcHost.show(host, c, s.settings.theme, t, { openDay, openEntry: adapter.recordAction ? undefined : openDetail, onMove: fcMoved }, root.clientWidth > 0 && root.clientWidth < COMPACT, today.range);
+      fcHost.show(host, c, s.settings.theme, t, { openDay, addSlot: adapter.recordAction ? undefined : (day, a, b) => {
+        const start = a ?? 540;
+        newEventDialog({ day, a: start, b: b ?? Math.min(1439, start + s.settings.eventMinutes) });
+      }, openEntry: adapter.recordAction ? undefined : openDetail, onMove: fcMoved }, root.clientWidth > 0 && root.clientWidth < COMPACT, today.range);
     } else {
       fcHost.destroy();
-      const scroll = main.querySelector<HTMLElement>(".ttwrap, .colx")?.scrollTop;
+      const previousTable = main.querySelector<HTMLElement>(".dtgw, .ttwrap, .colx");
+      const scroll = previousTable?.classList.contains("school-table") === !!today.school ? previousTable.scrollTop : undefined;
       // Folds the user opened (「N개 더」, 「오늘 정리한 것」) stay open across re-renders (checks, the minute tick).
       const opened = new Set([...main.querySelectorAll("details[open] > summary")].map((x) => x.textContent?.replace(/\d+/g, "#")));
       const colScroll = [...main.querySelectorAll<HTMLElement>(".box.grow, .col2")].map((x) => x.scrollTop);
+      const here = `${view}|${ymd(cur)}|${s.settings.theme}`;
+      const focusedTask = main.querySelector<HTMLInputElement>(".task-entry input:focus");
+      const taskCaret = focusedTask && [focusedTask.selectionStart, focusedTask.selectionEnd];
+      const dueFocused = !!main.querySelector("[data-task-due]:focus");
+      const taskScroll = main.querySelector(".tl")?.scrollTop;
+      const focusScroll = main.querySelector(".focus-view")?.scrollTop;
+      const focused = main.querySelector<HTMLElement>(".focus-view :focus")?.dataset;
       main.innerHTML = custom;
+      if (focusedDay) {
+        if (focused && here === lastRendered) {
+          const key = focused.ev ? "ev" : focused.tdone ? "tdone" : "focusDay";
+          const target = [...main.querySelectorAll<HTMLButtonElement>("button")].find(b => key in b.dataset && b.dataset[key] === focused[key]);
+          (target ?? main.querySelector("button"))?.focus({preventScroll:true});
+        }
+      }
+      const taskInput = main.querySelector<HTMLInputElement>(".task-entry input");
+      if (taskInput) {
+        taskInput.value = taskDraft;
+        if (lastTask && main.querySelector(`.tl [data-task="${lastTask}"]`)) taskInput.placeholder = "＋ 다음 할 일 · Tab으로 하위 단계";
+        if (taskScroll && here === lastRendered) main.querySelector(".tl")!.scrollTop = taskScroll;
+        const due = main.querySelector<HTMLSelectElement>("[data-task-due]");
+        if (due && taskDue && (taskDraft || here === lastRendered)) {
+          if (![...due.options].some(x => x.value === taskDue)) due.add(new Option(t.fd(taskDue) + "까지", taskDue));
+          due.value = taskDue;
+        } else taskDue = "";
+        if (dueFocused) due?.focus({ preventScroll: true });
+        if (taskCaret) {
+          taskInput.focus({ preventScroll: true });
+          taskInput.setSelectionRange(taskCaret[0], taskCaret[1]);
+        }
+      }
       main.querySelectorAll("details > summary").forEach((x) => {
         if (opened.has(x.textContent?.replace(/\d+/g, "#"))) x.parentElement!.setAttribute("open", "");
       });
-      const here = `${view}|${ymd(cur)}|${s.settings.theme}`;
+
+      if (focusScroll && here === lastRendered) main.querySelector(".focus-view")!.scrollTop = focusScroll;
       if (here === lastRendered) main.querySelectorAll<HTMLElement>(".box.grow, .col2").forEach((x, i) => (x.scrollTop = colScroll[i] ?? 0));
       lastRendered = here;
       if (view === "day") {
-        const tt = main.querySelector<HTMLElement>(".ttwrap, .colx");
+        const tt = main.querySelector<HTMLElement>(".dtgw, .ttwrap, .colx");
         if (tt && scroll !== undefined) tt.scrollTop = scroll;
-        else if (tt) scrollToNow(tt, c.nowM);
+        else if (tt && today.school) {
+          const current = tt.querySelector('.school-row[aria-current="time"]')?.closest(".period-line");
+          if (current && current.getBoundingClientRect().bottom > tt.getBoundingClientRect().bottom)
+            tt.scrollTop = current.getBoundingClientRect().top - tt.getBoundingClientRect().top - tt.clientHeight / 3;
+        } else if (tt) scrollToNow(tt, c.nowM);
         // 주요 일정 띠: the names fit the band's real width (drawn again once when it changed).
         const band = main.querySelector<HTMLElement>(".ups .band");
         if (band && band.clientWidth > 0 && Math.abs((today.bandW ?? 560) - band.clientWidth) > 24) {
@@ -610,10 +929,10 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     }
     root.classList.toggle("side", side);
     root.dataset.view = view;
-    // 「오늘로」 shows only when today is not on screen.
-    const showsToday = view === "memo" || (view === "day" ? ymd(cur) === c.today : view === "week" ? Math.abs(addDays(cur, -mon0(cur)).getTime() - addDays(parseDay(c.today), -mon0(parseDay(c.today))).getTime()) < 864e5 / 2 : cur.getMonth() === c.now.getMonth() && cur.getFullYear() === c.now.getFullYear());
-    root.querySelectorAll<HTMLElement>(".today[data-nav]").forEach((b) => (b.hidden = showsToday));
-    root.classList.toggle("panel-closed", sideCapable && !sidePref && wideEnough());
+    const timeless = view === "memo" || view === "pri";
+    root.querySelectorAll<HTMLButtonElement>(".barin .dctl button, .tool [data-nav]").forEach(b => { b.disabled = timeless && b.dataset.nav !== "0"; });
+    root.querySelectorAll<HTMLElement>(".today[data-nav]").forEach(b => { b.hidden = !!adapter.recordAction; });
+    root.classList.toggle("panel-closed", sideCapable && (!sidePref || focusedDay) && wideEnough());
     // Desktop, too narrow for the panel: the chat slides in from the right (takes no width).
     root.classList.toggle("drawer", sideCapable && !side);
     root.style.setProperty("--panel-w", `${panelW}px`);
@@ -625,18 +944,21 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       /* not kept */
     }
     const conn = root.querySelector<HTMLElement>("[data-testid=connection]");
+    showService();
     const state = quietState();
     if (conn) {
       conn.textContent = adapter.connection.label + (state ? ` · ${state}` : "");
       conn.classList.toggle("warn", !!state);
     }
+    drawSelection();
+    transitions(main);
     renderLast();
     if (chatOpen || side) renderChat();
     renderPop();
     renderDetail();
     const checks = root.querySelector<HTMLElement>("#bhChecks");
     if (checks) checks.innerHTML = side ? checksBar(c, t.fd) : "";
-    if (settingsOpen) renderSettings();
+    if (settingsOpen) refreshSettings();
   }
 
   const resultCardFor = (id: string) => resultCard(ctx(), id, theme().fd, false, "pop").replace('<div class="ra">', '<div class="ra on">');
@@ -666,11 +988,14 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     if (!el) return;
     const x = detailId ? findEntry(s, detailId) : undefined;
     if (!x || x.gone) {
+      if (!el.hidden && side && !el.classList.contains("compact-edit"))
+        reveal(root.querySelector("#bhChat .thread"), "translateX(-8px)");
       detailId = null;
       el.hidden = true;
       el.dataset.id = "";
       return;
     }
+    const switched = el.dataset.id !== x.id;
     const typing = el.dataset.id === x.id && el.contains(document.activeElement) && document.activeElement?.matches("input, textarea");
     if (!typing) {
       const scroll = el.querySelector(".dbody")?.scrollTop ?? 0;
@@ -688,11 +1013,27 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     el.style.height = `${(r ? r.bottom - base.top : base.height - 6) - top}px`;
     el.style.width = `${w}px`;
     el.style.right = r ? `${base.right - r.right}px` : "6px";
-    el.classList.toggle("over", !r);
+    const anchor = x.kind === "event" && compactAt;
+    el.classList.toggle("compact-edit", !!anchor);
+    el.classList.toggle("over", !r || !!anchor);
+    if (anchor) {
+      const width = Math.min(352, base.width - 16);
+      const height = Math.min(394, base.height - 16);
+      const left = anchor.right - base.left + 10;
+      el.style.width = `${width}px`;
+      el.style.height = `${height}px`;
+      el.style.top = `${Math.max(8, Math.min(anchor.top - base.top, base.height - height - 8))}px`;
+      el.style.right = `${Math.max(8, base.width - width - (left + width < base.width ? left : Math.max(8, anchor.left - base.left - width - 10)))}px`;
+    }
+    const opening = el.hidden;
     el.hidden = false;
+    if (opening) reveal(el, "translateX(10px)", 180);
+    else if (switched) reveal(el.querySelector(".dbody"), "translateY(5px)", 140);
   }
 
-  function openDetail(id: string): void {
+  function openDetail(id: string, anchor?: HTMLElement): void {
+    compactAt = anchor?.getBoundingClientRect() ?? null;
+    picked = id;
     hideTip();
     popId = null;
     renderPop();
@@ -717,7 +1058,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     x.touched = true;
     x.draft = false;
     log(s, { label, msg: x.title, src: adapter.origin, ref: x.id }, clock());
-    undoStack.push({ label: `「${before.title}」 ${label}`, run: () => {
+    record({ label: `「${before.title}」 ${label}`, run: () => {
       const y = findEntry(s, id);
       if (y) put(y);
       void act(() => undefined);
@@ -890,7 +1231,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     mergeSel.clear();
     openFolds.add(`subs:${head.id}`);
     log(s, { label: "묶음", msg: `${title} ← ${ts.filter((x) => x !== head).map((x) => x.title).join(", ")}`, src: adapter.origin, ref: head.id }, clock());
-    undoStack.push({ label: `「${title}」 묶기`, run: () => {
+    record({ label: `「${title}」 묶기`, run: () => {
       for (const b of before) {
         const y = findEntry(s, b.id);
         if (y) {
@@ -913,7 +1254,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     const t: Task = { id: newId(s, "t"), kind: "task", title: sub.title, area: x.area, source: "하루표", createdAt: stamp(clock()), due: x.due, dueTime: x.dueTime, done: sub.done, reminders: x.reminders.slice(), subs: [], ...(x.noDue ? { noDue: true } : {}), touched: true };
     x.subs.splice(j, 1);
     s.tasks.push(t);
-    undoStack.push({ label: `「${sub.title}」 떼기`, run: () => {
+    record({ label: `「${sub.title}」 떼기`, run: () => {
       x.subs.splice(j, 0, sub);
       t.gone = true;
       void act(() => undefined);
@@ -949,6 +1290,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     const at = x.kind === "event" ? x.start : x.dueTime;
     const rel = /^(\d+)\s*(분|시간)\s*전$|^(하루|이틀|\d+일)\s*전$/.exec(v.replace(/\s+/g, " ").trim());
     if (rel) {
+      if (!at && rel[2]) return null;
       const base = fromStamp(`${day}T${at ?? "09:00"}`).getTime();
       const m = rel[1] ? Number(rel[1]) * (rel[2] === "시간" ? 60 : 1) : (rel[3] === "하루" ? 1 : rel[3] === "이틀" ? 2 : parseInt(rel[3])) * 1440;
       return stamp(new Date(base - m * 60e3));
@@ -1021,8 +1363,14 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     }
     if (f === "rem") {
       if (!v) return;
+      if (x.kind === "task" && x.noDue) return toast("먼저 마감 날짜를 정하세요");
+      if (x.kind === "event" && !x.start && /(?:분|시간)\s*전$/.test(v))
+        return toast("종일 일정은 알림 시각을 직접 입력하세요. 예를 들어 12:10");
       const r = reminderFrom(x, v);
       if (!r) return toast("알림을 알아보지 못했어요 · 예: 15:30, 30분 전, 하루 전");
+      if (fromStamp(r) <= clock()) return toast("이미 지난 알림이라 추가하지 않았어요");
+      el.value = "";
+      if (document.activeElement === el) el.blur();
       return editEntry(id, "알림", (y) => {
         if (y.kind === "event" || y.kind === "task") y.reminders = [...new Set([...y.reminders, r])].sort();
       });
@@ -1051,7 +1399,10 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     }
     if (f === "time") {
       const t = timeField(v);
-      if (t === undefined) return toast("시각을 알아보지 못했어요 · 예: 1620, 16:20~17:30");
+      if (t === undefined) {
+        el.value = x.kind === "event" ? [x.start, x.end].filter(Boolean).join("~") : x.dueTime ?? "";
+        return toast("시간을 확인하세요 · 종료는 시작보다 늦어야 해요");
+      }
       const now = x.kind === "event" ? (x.start ? `${x.start}${x.end ? "~" + x.end : ""}` : "") : x.dueTime ?? "";
       const said = t ? (x.kind === "event" && t.end ? `${t.start}~${t.end}` : t.start) : "";
       if (said === now || (x.kind === "event" && t && !t.end && t.start === x.start)) return;
@@ -1072,7 +1423,42 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     retime(id, ymd(start), t);
   }
 
+  let returnTable: { day: string; top: number; tasks: number } | undefined;
+  function dayFocus(on: boolean): void {
+    if (adapter.recordAction) return;
+    clearSelection();
+    if (on && view === "day") {
+      returnTable = {
+        day: ymd(cur),
+        top: root.querySelector(".dtgw, .ttwrap, .colx")?.scrollTop ?? 0,
+        tasks: root.querySelector(".tl")?.scrollTop ?? 0,
+      };
+    }
+    hideTip();
+    picked = null;
+    detailId = null;
+    compactAt = null;
+    popId = null;
+    pickMonth = null;
+    renderPick();
+    chatOpen = false;
+    focusedDay = on;
+    if (on) view = "day";
+    relayout();
+    if (!on) {
+      if (view === "day" && returnTable?.day === ymd(cur)) {
+        const table = root.querySelector(".dtgw, .ttwrap, .colx");
+        const tasks = root.querySelector(".tl");
+        if (table) table.scrollTop = returnTable.top;
+        if (tasks) tasks.scrollTop = returnTable.tasks;
+      }
+      returnTable = undefined;
+    }
+    root.querySelector<HTMLButtonElement>(on ? ".focus-view [data-focus-day]" : "[data-more]")?.focus({preventScroll:true});
+  }
+
   function openDay(k: string): void {
+    if (focusedDay) dayFocus(false);
     cur = parseDay(k);
     view = "day";
     render();
@@ -1098,6 +1484,14 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     return `${s.routines.filter((r) => !r.gone).sort((a, b) => a.at.localeCompare(b.at)).map(row).join("")}
       <div class="set-row rtset"><input class="tin w2" data-rtnew placeholder="+ 「매일 8시 20분 메일 확인」 · Enter" aria-label="새 루틴"></div>
       <div class="set-note">대화창에 「평일 16시 10분 업무일지 루틴」처럼 써도 됩니다. 오늘 화면 오른쪽에서 체크하면 연속 일수가 쌓입니다.</div>`;
+  }
+
+  // Inbox polling and the calendar clock must not replace a live password field.
+  // Keep the original node, never copy the unsaved key into app state or markup.
+  function refreshSettings(): void {
+    const key = root.querySelector<HTMLInputElement>("#bhSettings [data-claude-key]");
+    if (key && (key.value || document.activeElement === key)) return;
+    renderSettings();
   }
 
   function renderSettings(): void {
@@ -1169,47 +1563,86 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
         const { rest, notes } = info(g.body);
         return `<div class="set-gr ${open ? "open" : ""}"><button class="set-gh" data-setg="${g.id}" aria-expanded="${open}"><span>${g.name}</span><span class="set-sum">${escapeHtml(g.sum)}</span><span class="chev">${open ? "▾" : "▸"}</span></button>${open ? `<div class="set-gb">${notes.length ? `<div class="set-row"><span class="set-i" title="${escapeHtml(notes.join("\n"))}" aria-label="${escapeHtml(notes.join(" "))}">ⓘ 설명</span></div>` : ""}${rest}</div>` : ""}</div>`;
       }).join("")}`;
+    if (el.hidden) reveal(el, "translateY(-6px)");
     el.hidden = false;
   }
 
-  /** Claude API key (stored in the macOS keychain; the page only knows whether one exists). */
+  /** Selecting a service previews it. Only an explicit save or switch changes the destination. */
   function claudeBlock(): string {
-    if (!claude) return '<div class="set-sep"></div><div class="set-note">AI 설정을 읽는 중…</div>';
+    if (!claude) return '<div class="set-note">AI 상태를 확인할 수 없어요. <button class="mini" data-refresh-service>다시 확인</button></div>';
     const usd = claude.monthUsd;
     const won = Math.round(usd * 1400);
     const local = claude.analyzer === "local";
-    return `<div class="set-sep"></div>
-      <div class="set-g">AI 다듬기 · ${local ? "로컬 모델" : escapeHtml(modelName(claude.model))}</div>
-      ${local ? "" : claude.hasKey
-        ? `<div class="set-row">Claude API 키 저장됨(키체인) <button class="mini" data-claude="check">연결 확인</button><button class="mini" data-claude="clear">키 지우기</button></div>`
-        : `<label class="set-row">Claude API 키 <input type="password" data-claude-key autocomplete="off" spellcheck="false" placeholder="sk-ant-…" aria-label="Claude API 키 붙여넣기"></label>
-           <div class="set-row"><button class="mini" data-claude="save">키 저장</button></div>`}
+    const selected = chosenProvider();
+    const active = selected === claude.analyzer;
+    const { label, model } = services[selected];
+    const saved = active ? claude.hasKey : claude.savedProviders?.includes(selected);
+    const disabled = aiBusy ? "disabled" : "";
+    const action = (what: string, text: string) => `<button class="mini" data-claude="${what}" ${disabled}>${text}</button>`;
+    return `<div class="ai-choice" role="group" aria-label="AI 서비스 선택">
+        ${(Object.keys(services) as AiProvider[]).map(id => `<button class="mini" data-ai-provider="${id}" aria-pressed="${id === selected}" ${disabled}>${services[id].label}</button>`).join("")}
+      </div>
+      <div class="ai-info">${escapeHtml(active ? modelName(claude.model) : model)}${active && saved ? " · 사용 중" : ""}${!active ? ` · 현재 ${local ? "로컬 모델" : escapeHtml(modelName(claude.model))}${claude.hasKey ? " 사용 중" : ""}` : ""}</div>
+      ${saved
+        ? `<div class="set-row ai-actions">키 저장됨 ${active ? "" : action("use", "이 키로 전환")}${action("check", "연결 확인")}${action("clear", aiConfirmClear ? "삭제 확정" : "키 지우기")}${aiConfirmClear ? action("cancel", "취소") : ""}</div>`
+        : `<label class="set-row">${label} API 키 <input type="password" data-claude-key autocomplete="off" spellcheck="false" placeholder="키 붙여넣기" aria-label="${label} API 키 붙여넣기" ${disabled}></label>
+           <div class="set-row ai-actions">${action("save", "키 저장 후 사용")}${action("issue", "키 발급 ↗")}</div>`}
+      ${claudeLine || aiChecks.has(selected) ? `<div class="ai-info" role="status">${escapeHtml(claudeLine || aiChecks.get(selected)!.message)}</div>` : ""}
+      <div class="ai-info">키는 이 Mac의 키체인에 따로 저장합니다. 사용을 시작하면 AI 정리에 필요한 글·사진·문서와 질문 관련 기록을 ${label}에 보냅니다.${selected === "deepseek" ? " PDF는 Mac에서 추출한 글만 보냅니다." : ""}</div>
       ${local || !adapter.setClaudeOptions ? "" : `<label class="set-row">월 예산 $<input type="number" min="0" max="100" step="0.5" value="${claude.budgetUsd ?? 3}" data-claude-opt="budget" aria-label="이번 달 AI 예산(달러)" style="width:64px"></label>
       <label class="set-row"><input type="checkbox" data-claude-opt="skip" ${claude.skipSimple !== false ? "checked" : ""}> 간단한 문장은 AI 생략(날짜·시각·제목이 분명한 약속 하나)</label>`}
-      <div class="set-note">${local ? "worker-config.json의 analyzer를 \"claude\"로 두면 Claude로 돌아갑니다." : `키는 이 Mac의 키체인에만 둡니다. 예산을 넘으면 AI를 멈추고 초안만 넣습니다.<br>이번 달 ${claude.monthRequests}회 · 대략 $${usd.toFixed(usd < 1 ? 3 : 2)}(약 ${won.toLocaleString("ko-KR")}원)${claude.month && (claude.month.skippedCache + claude.month.skippedRule + claude.month.skippedShort + claude.month.skippedBudget) ? ` · 부르지 않음 ${claude.month.skippedRule + claude.month.skippedCache + claude.month.skippedShort + claude.month.skippedBudget}회` : ""}`}${claudeLine ? `<br>${escapeHtml(claudeLine)}` : ""}</div>`;
+      <div class="set-note">이번 달 ${claude.monthRequests}회 · 전체 서비스 합계 약 $${usd.toFixed(usd < 1 ? 3 : 2)} (약 ${won.toLocaleString("ko-KR")}원)${claude.month ? ` · 생략 ${claude.month.skippedRule + claude.month.skippedCache + claude.month.skippedShort + claude.month.skippedBudget}회` : ""}<br>유료 단가 기준 추정액입니다. 예산에 도달하면 초안만 넣습니다. 0은 제한 없음입니다.</div>`;
   }
 
   async function claudeAction(what: string): Promise<void> {
+    if (aiBusy) return;
+    const provider = chosenProvider();
+    const service = services[provider];
+    if (what === "issue") return openLink(service.url);
+    if (what === "cancel" || (what === "clear" && !aiConfirmClear)) {
+      aiConfirmClear = what === "clear";
+      claudeLine = aiConfirmClear ? `이 Mac에서 ${service.label} 키를 지울까요?` : "";
+      return renderSettings();
+    }
+    aiConfirmClear = false;
+    aiBusy = true;
     try {
-      if (what === "save") {
+      if (what === "save" || what === "use") {
         const el = root.querySelector<HTMLInputElement>("[data-claude-key]");
         const key = el?.value.trim() ?? "";
         if (el) el.value = "";
-        if (!key) return;
-        claude = await adapter.setClaudeKey!(key);
-        claudeLine = "키를 저장했습니다. 「연결 확인」으로 확인해 보세요.";
+        if (what === "save" && !key) {
+          claudeLine = `${service.label} API 키를 붙여넣어 주세요.`;
+          return;
+        }
+        claude = await adapter.setClaudeKey!(key, provider);
+        if (what === "save") aiChecks.delete(provider);
+        providerDraft = null;
+        claudeLine = `${service.label} 사용을 시작했습니다. 「연결 확인」으로 키를 확인하세요.`;
       } else if (what === "clear") {
-        claude = await adapter.clearClaudeKey!();
-        claudeLine = "키를 지웠습니다.";
+        claude = await adapter.clearClaudeKey!(provider);
+        aiChecks.delete(provider);
+        claudeLine = `${service.label} 키를 지웠습니다.`;
       } else if (what === "check") {
+        checkingProvider = provider;
+        showService();
         claudeLine = "확인 중…";
         renderSettings();
-        claudeLine = await adapter.checkClaude!();
+        claudeLine = await adapter.checkClaude!(provider);
+        aiChecks.set(provider,{ok:true,message:claudeLine,time:nowHM(clock())});
       }
     } catch (e) {
       claudeLine = friendlyError(e);
+      if (what === "check") aiChecks.set(provider,{ok:false,message:claudeLine,time:nowHM(clock())});
+    } finally {
+      aiBusy = false;
+      checkingProvider = null;
+      showService();
+      if (settingsOpen && chosenProvider() === provider) {
+        renderSettings();
+        if (what === "save") root.querySelector<HTMLInputElement>("[data-claude-key]")?.focus();
+      } else claudeLine = "";
     }
-    if (settingsOpen) renderSettings();
   }
 
   /** Mac: login item, shortcuts, alarm sound. */
@@ -1278,7 +1711,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     }
     const p = desk?.pretty;
     const line = (k: string) => (guideLines[k] ? `<span class="set-v">${escapeHtml(guideLines[k])}</span>` : "");
-    const keyOk = claude ? (claude.hasKey ? "Claude 키 있음" : "Claude 키 없음 — 설정에서 넣으면 AI 다듬기가 켜집니다(없어도 초안은 들어감)") : "";
+    const keyOk = claude ? (claude.hasKey ? "AI 키 있음" : "AI 키 없음 — 설정에서 넣으면 AI 다듬기가 켜집니다(없어도 초안은 들어감)") : "";
     el.innerHTML = `<div class="set-h">처음 쓰기 <button class="mini" data-guide-close>다 봤어요</button></div>
       <div class="set-row"><b>넣는 법</b></div>
       <div class="set-note">입력칸에 쓰고 Enter · 파일을 창이나 Dock 아이콘에 끌어 놓기 · 사진은 입력칸에 ⌘V${p ? `<br>어디서든 오른쪽 ⌘ 두 번(또는 ${escapeHtml(p.quick)}) 빠른 입력·찾기 · ${escapeHtml(p.clipboard)} 클립보드 보내기 · ${escapeHtml(p.capture)} 화면 일부 캡처` : ""}<br>빠른 입력창: Enter 넣기 · ⌘Enter 기억으로 저장 · ⇧Enter 내 기록에 묻기 · 비밀번호는 키체인에만 저장됩니다.<br>메뉴 막대의 블랙홀 아이콘을 눌러도 열립니다.<br>글자가 작거나 크면 ⌘+ · ⌘- (설정 → 화면에서도).</div>
@@ -1360,7 +1793,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     inbox = await adapter.inboxStatus().catch(() => inbox);
     const results = await adapter.inboxResults().catch(() => []);
     // A finished scan alone changes nothing to save (only the status line).
-    if (before !== inbox.lastScanAt && settingsOpen) renderSettings();
+    if (before !== inbox.lastScanAt && settingsOpen) refreshSettings();
     let changed = false;
     for (const r of results) {
       if (s.ingestedJobs.includes(r.jobId)) continue;
@@ -1512,7 +1945,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     // 「치과 4시로 바뀜」 「협의회 취소됨」: changed in place, one ⌘Z each puts it back.
     for (const c of changed ?? []) {
       log(s, { label: c.what.startsWith("취소") ? "취소" : "바꿈", msg: c.what.replace(/^[^:]+:\s*/, ""), src, ref: c.id }, now);
-      undoStack.push({ label: c.what, run: () => {
+      record({ label: c.what, run: () => {
         const y = findEntry(s, c.id);
         if (y) {
           for (const k of Object.keys(y)) delete (y as unknown as Record<string, unknown>)[k];
@@ -1551,7 +1984,8 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   async function analyze(input: AnalyzeInput, me: Omit<ChatMessage, "id" | "at" | "who">, src: string, inboxTitle: string, opts: { noDraft?: boolean; noMe?: boolean; question?: boolean; at?: { day: string; a: number; b: number } } = {}): Promise<void> {
     const t0 = performance.now();
     const now = clock();
-    if (!opts.noMe) s.chat.push({ id: newId(s, "c"), at: stamp(now), who: "me", ...me, src });
+    const sourceId = opts.noMe ? "" : newId(s, "c");
+    if (sourceId) s.chat.push({ id: sourceId, at: stamp(now), who: "me", ...me, src });
     const key = `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const drafted = input.text !== undefined && !opts.noDraft;
     const own = input.text !== undefined && me.kind !== "voice" && ownWords(input.text, src);
@@ -1571,8 +2005,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     render();
     if (drafted) {
       lastDraftMs = performance.now() - t0;
-      syncAlarms();
-      void save();
+      void save().then(syncAlarms);
     }
     try {
       // 「내알」 「모래 3시」 「목 6교시」: plain day words for the AI too (the chat keeps what was typed).
@@ -1585,7 +2018,8 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       const target = applied.refs.map((r) => findEntry(s, r)).find((y) => y && (y.kind === "event" || y.kind === "task"));
       if (target && urls.length) target.links = [...(target.links ?? []), ...urls.filter((u) => !(target.links ?? []).some((l) => l.href === u)).map((href) => ({ href }))];
       afterApplied(applied.refs, applied.missing, src, at, applied.updated, applied.suggested, applied.done, applied.changed);
-      if (!opts.noMe && me.kind === "voice" && proposal.sourceText) s.chat[s.chat.length - 1].text = proposal.sourceText;
+      const original = s.chat.find(m => m.id === sourceId);
+      if (original && me.kind === "voice" && proposal.sourceText) original.text = proposal.sourceText;
       const dup = dropDuplicates(applied.refs);
       const shown = [...(applied.refs.length ? applied.refs : applied.suggested).filter((r) => !dup.gone.includes(r)), ...dup.kept];
       let text = dup.gone.length ? "이미 있어서 다시 넣지 않았어요" : aiText(applied.refs.length, applied.missing.length, proposal.reviewReasons, applied);
@@ -1594,7 +2028,8 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       text = withDone(text, applied.done, applied);
       if (!text && y && draftWas !== JSON.stringify([y.kind, y.title, (y as { date?: string }).date, (y as { start?: string }).start, (y as { end?: string }).end, (y as { due?: string }).due, (y as { dueTime?: string }).dueTime])) text = "AI가 고침";
       if (draftMsg) Object.assign(draftMsg, { text, refs: [...new Set([...(draftMsg.refs ?? []).filter((r) => !dup.gone.includes(r)), ...shown])] });
-      else card(text, shown);
+      else draftMsg = card(text, shown);
+      if (sourceId && !opts.question && !opts.at && draftMsg) draftMsg.intake = { sourceId,key,failed:false };
       s.inbox.push({ at: stamp(at), title: inboxTitle, src, state: proposal.needsReview ? "검토 필요" : "완료", out: `${applied.refs.length}건` });
     } catch (e) {
       const at = clock();
@@ -1607,7 +2042,6 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
         if (drafted) card("초안으로 넣었어요. Mac이 정리하면 다듬어집니다.", draftsOf(s, e.job ?? key).map((x) => x.id));
         else s.chat.push({ id: newId(s, "c"), at: stamp(at), who: "ai", text: opts.question ? "Mac에 물어봤어요 · Mac이 기록을 찾아 정리하면 이 아래에 답이 붙어요" : e.message });
         s.inbox.push({ at: stamp(at), title: inboxTitle, src, state: "분석 중", out: "" });
-        busy--;
         await save();
         syncAlarms();
         renderComposer();
@@ -1616,8 +2050,13 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       }
       const msg = e instanceof AnalyzeError ? e.message : friendlyError(e);
       const kept = draftsOf(s, key);
+      if (draftMsg && sourceId && !opts.question && !opts.at) draftMsg.intake = {sourceId,key,failed:true};
       // No key, no balance, API busy: not a failure of the input. The draft stays as it is.
       const waiting = e instanceof AnalyzeError && WAITING_CODES.includes(e.code);
+      if (waiting && e.code !== "STT_UNAVAILABLE" && claude && claude.analyzer !== "local") {
+        aiChecks.set(claude.analyzer,{ok:false,message:msg,time:nowHM(clock())});
+        showService();
+      }
       for (const x of kept) {
         x.draft = false;
         x.review = [...(x.review ?? []), waiting ? "AI 다듬기 안 함 · 규칙 초안" : "AI 분석 실패 · 규칙으로만 넣음"];
@@ -1625,7 +2064,6 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       if (waiting && kept.length) {
         card(`초안으로 넣었어요. AI 다듬기는 하지 못했어요: ${msg}`, kept.map((x) => x.id));
         s.inbox.push({ at: stamp(at), title: inboxTitle, src, state: "검토 필요", out: "초안" });
-        busy--;
         await save();
         syncAlarms();
         renderComposer();
@@ -1638,6 +2076,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       s.inbox.push({ at: stamp(at), title: inboxTitle, src, state: "실패", out: msg });
     } finally {
       busy--;
+      renderComposer();
     }
     await save();
     syncAlarms();
@@ -1942,7 +2381,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     }
     b.done = true;
     log(s, { label: "옮김", msg: `${moved.length}개 → ${theme().fd(to)}`, src: adapter.origin }, clock());
-    undoStack.push({ label: `할 일 ${moved.length}개 옮김`, run: () => {
+    record({ label: `할 일 ${moved.length}개 옮김`, run: () => {
       for (const old of before) {
         const t = s.tasks.find((x) => x.id === old.id);
         if (t) Object.assign(t, old);
@@ -2178,9 +2617,10 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   function renderFind(): void {
     const el = root.querySelector<HTMLElement>("#bhFindRes");
     const box = root.querySelector<HTMLElement>(".find");
+    const input = root.querySelector<HTMLInputElement>("#bhFind");
     if (!el) return;
     if (!findQ.trim()) {
-      el.hidden = true;
+      closeFind();
       findDocs = [];
       return;
     }
@@ -2190,6 +2630,13 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     findSel = Math.max(0, Math.min(findSel, findDocs.length - 1));
     const fd = theme().fd;
     let i = 0;
+    const markedTitle = (title: string) => {
+      const query = findQ.trim();
+      const index = title.toLowerCase().indexOf(query.toLowerCase());
+      if (index < 0) return escapeHtml(title);
+      const end = index + query.length;
+      return escapeHtml(title.slice(0,index)) + "<mark>" + escapeHtml(title.slice(index,end)) + "</mark>" + escapeHtml(title.slice(end));
+    };
     const row = (d: AskDoc) => {
       const n = i++;
       const x = findEntry(s, d.id);
@@ -2199,15 +2646,20 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
         `<button class="ib" data-fcopy="${escapeHtml(d.id)}" title="${d.kind === "secret" ? "복사 (Touch ID)" : "복사"}" aria-label="복사">${ICON.copy}</button>`
       ].join("");
       const when = d.kind === "note" || d.kind === "obsidian" ? fd(d.date) : whenOf(d);
-      return `<div class="fr ${n === findSel ? "on" : ""} ${d.done ? "done" : ""}" role="option" aria-selected="${n === findSel}" data-fopen="${escapeHtml(d.id)}" data-fi="${n}"><span class="ft">${escapeHtml(d.title)}</span><span class="fw">${escapeHtml(when)} · ${escapeHtml(d.where)}</span><span class="fa">${acts}</span></div>`;
+      return `<div class="fr ${n === findSel ? "on" : ""} ${d.done ? "done" : ""}" role="option" id="bhResult-${n}" aria-selected="${n === findSel}" data-fopen="${escapeHtml(d.id)}" data-fi="${n}"><span class="ft">${markedTitle(d.title)}</span><span class="fw">${escapeHtml(when)} · ${escapeHtml(d.where)}</span><span class="fa">${acts}</span></div>`;
     };
     const groups = FIND_ORDER.map(([name, kinds]) => {
       const g = findDocs.filter((d) => kinds.includes(d.kind));
       return g.length ? `<div class="fg">${name}<span>${g.length}</span></div>${g.map(row).join("")}` : "";
     }).join("");
     const cost = askCost();
-    el.innerHTML = `${groups || '<div class="fnone">내 기록에서 찾지 못했어요</div>'}
-      ${adapter.askAi ? `<button class="fask" data-fask ${claude?.hasKey ? "" : "disabled"}>${ICON.chat}<span>AI에게 묻기${findDocs.length ? ` · 위 ${Math.min(findDocs.length, 12)}개를 근거로` : ""}</span><small>${claude?.hasKey ? cost || "한 번" : "Claude 키 없음"}</small></button>` : ""}`;
+    input?.setAttribute("aria-expanded", "true");
+    if (findDocs.length) input?.setAttribute("aria-activedescendant", `bhResult-${findSel}`);
+    else input?.removeAttribute("aria-activedescendant");
+    const grounds = findDocs.filter(d => d.kind !== "inbox").length;
+    el.innerHTML = `<div class="find-guide"><b>${findDocs.length ? `검색 결과 ${findDocs.length}건` : "검색 결과 없음"}</b><span>${findDocs.length ? "↑↓ 선택 · Enter 열기 · " : ""}Esc 닫기</span></div>
+      ${groups || '<div class="fnone">단어를 줄이거나 다른 말로 찾아보세요.</div>'}
+      ${adapter.askAi ? `<button class="fask" data-fask ${claude?.hasKey ? "" : "disabled"}>${ICON.chat}<span>AI에게 묻기${grounds ? ` · 위 ${Math.min(grounds, 12)}개를 근거로` : ""}</span><small>${claude?.hasKey ? cost || "한 번" : "AI 키 없음"}</small></button>` : ""}`;
     if (box) {
       const r = box.getBoundingClientRect();
       const base = root.getBoundingClientRect();
@@ -2222,6 +2674,9 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       const inp = root.querySelector<HTMLInputElement>("#bhFind");
       if (inp) inp.value = "";
     }
+    const input = root.querySelector<HTMLInputElement>("#bhFind");
+    input?.setAttribute("aria-expanded", "false");
+    input?.removeAttribute("aria-activedescendant");
     root.querySelector<HTMLElement>("#bhFindRes")?.setAttribute("hidden", "");
   }
   async function findOpen(id: string): Promise<void> {
@@ -2235,10 +2690,26 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       view = "memo";
       return render();
     }
-    if (d.kind === "inbox") return;
+    if (d.kind === "inbox") return toast(`${d.title} · ${d.text}`);
+    clearSelection();
+    if (focusedDay) dayFocus(false);
     picked = id;
     view = "day";
     cur = parseDay(d.date);
+    if (!adapter.recordAction) {
+      if (d.kind === "task") {
+        today.filter = "all";
+        if (d.done) openFolds.add("done");
+      }
+      compactAt = null;
+      popId = null;
+      setDetail(id);
+      render();
+      const result = [...root.querySelectorAll<HTMLElement>("#bhMain [data-ev]")].find(node => node.dataset.ev === id);
+      result?.scrollIntoView?.({ block:"nearest" });
+      root.querySelector<HTMLElement>("#bhDetail [data-dclose]")?.focus({ preventScroll:true });
+      return;
+    }
     render();
     const el = root.querySelector<HTMLElement>(`#bhMain [data-ev="${id.replace(/["\\]/g, "\\$&")}"]`);
     if (!el) return;
@@ -2282,6 +2753,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     const w = timeWords(v, s.settings);
     const r = timeRange(w);
     if (r) return { start: r.start, end: r.end };
+    if (/\d\s*(?:[~～–—-]|부터)\s*\d/.test(w)) return undefined;
     const one = singleTime(w);
     if (one) return { start: one.time };
     const m = /^(\d{1,2})(?::?(\d{2}))?$/.exec(w.trim());
@@ -2306,6 +2778,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     };
     if (x.kind === "event") {
       const d = day ?? x.date;
+      const wasAllDay = !x.start;
       const old = `${x.date}T${x.start ?? "09:00"}`;
       const dur = x.start && x.end ? mins(x.end) - mins(x.start) : s.settings.eventMinutes || 60;
       x.date = d;
@@ -2313,7 +2786,8 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
         x.start = t ? t.start : null;
         x.end = t ? t.end ?? hm(Math.min(mins(t.start) + Math.max(dur, 10), 23 * 60 + 59)) : null;
       }
-      x.reminders = x.start ? x.reminders.map(shift(old, `${d}T${x.start}`)) : [];
+      // An alarm entered on an all-day item is an absolute clock time.
+      x.reminders = x.reminders.map(shift(old, `${d}T${wasAllDay ? "09:00" : x.start ?? old.slice(11)}`));
     } else if (x.kind === "task") {
       const d = day ?? x.due;
       const old = `${x.due}T${x.dueTime ?? "09:00"}`;
@@ -2330,7 +2804,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     x.draft = false;
     x.review = undefined;
     log(s, { label, msg: x.title, src: adapter.origin, ref: x.id }, clock());
-    undoStack.push({ label: `「${before.title}」 ${label}`, run: () => {
+    record({ label: `「${before.title}」 ${label}`, run: () => {
       const y = findEntry(s, id);
       if (y) {
         for (const k of Object.keys(y)) delete (y as unknown as Record<string, unknown>)[k];
@@ -2338,6 +2812,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       }
       void act(() => undefined);
     } });
+    highlight = x.id;
     const w = x.kind === "event" ? `${theme().fd(x.date)} ${x.start ? `${x.start}${x.end ? "–" + x.end : ""}` : "종일"}` : x.kind === "task" ? `${theme().fd(x.due)}${x.dueTime ? " " + x.dueTime : ""}까지` : "";
     toast(label === "옮김" ? `${x.title} → ${w}` : `고쳤어요: 「${x.title}」 ${w}`, undefined, true);
     void act(() => undefined);
@@ -2350,7 +2825,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     const before = x.star ?? 0;
     x.star = ((before + 1) % 3) as 0 | 1 | 2;
     delete x.starHint;
-    undoStack.push({ label: `「${x.title}」 별`, run: () => {
+    record({ label: `「${x.title}」 별`, run: () => {
       x.star = before as 0 | 1 | 2;
       void act(() => undefined);
     } });
@@ -2367,17 +2842,17 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   }
 
   /** 작업 시간: a to-do dragged onto the day table blocks time for it (30 minutes, 5-minute steps, resizable). */
-  function blockWork(taskId: string, day: string, at: number, len = 30, sub?: number, quiet = false): void {
+  function blockWork(taskId: string, day: string, at: number, len = 30, sub?: number, quiet = false, exact = false): void {
     const t = findEntry(s, taskId);
     if (!t || t.kind !== "task") return;
     const step = sub !== undefined ? t.subs[sub] : undefined;
     const title = step ? step.title : t.title;
-    const a = Math.max(0, Math.min(Math.round(at / 5) * 5, 24 * 60 - len));
+    const a = Math.max(0, Math.min(exact ? at : Math.round(at / 5) * 5, 24 * 60 - len));
     // 작업 시간 rings when it starts (11-02 알람 기본값).
     const ev: CalEvent = { id: newId(s, "e"), kind: "event", title, area: t.area, source: "하루표", createdAt: stamp(clock()), date: day, start: hm(a), end: hm(Math.min(a + len, 23 * 60 + 59)), provisional: false, reminders: [`${day}T${hm(a)}`].filter((r) => fromStamp(r).getTime() > clock().getTime()), workFor: t.id, ...(step ? { workSub: sub } : {}), touched: true };
     s.events.push(ev);
     if (quiet) return;
-    undoStack.push({ label: `「${title}」 작업 시간`, run: () => {
+    record({ label: `「${title}」 작업 시간`, run: () => {
       ev.gone = true;
       void act(() => undefined);
     } });
@@ -2426,16 +2901,333 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     if (t && !liveEvents(s).some((e) => e.workFor === t.id && e.date === at.day && e.start === hm(at.a))) blockWork(t.id, at.day, at.a, at.b - at.a, undefined, true);
   }
 
-  function addEventAt(day: string, a: number, b: number, title: string): void {
-    const ev: CalEvent = { id: newId(s, "e"), kind: "event", title: title.slice(0, 80), area: "personal", source: "하루표", createdAt: stamp(clock()), date: day, start: hm(a), end: hm(b), provisional: false, reminders: [stamp(new Date(fromStamp(`${day}T${hm(a)}`).getTime() - (s.settings.remindMinutes ?? 3) * 60e3))].filter((r) => fromStamp(r).getTime() > clock().getTime()), touched: true };
-    s.events.push(ev);
-    undoStack.push({ label: `「${ev.title}」 넣기`, run: () => {
-      ev.gone = true;
-      void act(() => undefined);
-    } });
-    log(s, { label: "넣음", msg: `${theme().fd(day)} ${ev.start}–${ev.end} ${ev.title}`, src: "하루표", ref: ev.id }, clock());
-    toast(`넣었어요: 「${ev.title}」 ${ev.start}–${ev.end}`, undefined, true);
-    void act(() => undefined);
+  let lastTask = "";
+  let taskDraft = "";
+  let taskDue = "";
+  root.addEventListener("input", e => {
+    const input = e.target as HTMLInputElement;
+    if (input.matches(".task-entry input")) {
+      taskDraft = input.value;
+      if (taskDraft && !taskDue) taskDue = root.querySelector<HTMLSelectElement>("[data-task-due]")?.value ?? "";
+    }
+    if (input.matches("[data-task-due]")) taskDue = input.value;
+  });
+  root.addEventListener("submit", e => {
+    if (!(e.target as Element).matches(".task-entry") || adapter.recordAction) return;
+    e.preventDefault();
+    const input = (e.target as HTMLFormElement).querySelector("input")!;
+    const title = input.value.trim();
+    if (!title) return input.focus();
+    const deadline = (e.target as HTMLFormElement).querySelector<HTMLSelectElement>("[data-task-due]")?.value || ymd(cur);
+    taskDue = taskDraft = input.value = "";
+    const task: Task = { id: newId(s, "t"), kind: "task", title, source: "직접 입력", area: "personal",
+      createdAt: stamp(clock()), due: deadline === "none" ? ymd(cur) : deadline, ...(deadline === "none" ? { noDue: true } : {}),
+      dueTime: null, done: false, reminders: [], subs: [], touched: true };
+    highlight = lastTask = task.id;
+    s.tasks.push(task);
+    today.filter = "all";
+    record({ label: `「${title}」 넣기`, run: () => { task.gone = true; void act(() => undefined); } });
+    log(s, { label: "넣음", msg: title, src: task.source, ref: task.id }, clock());
+    input.focus();
+    void act(() => undefined).then(() => {
+      if (!saveProblem) toast(`${task.noDue ? "기한 없는" : theme().fd(task.due)} 할 일 추가 · Tab으로 하위 단계 입력`, undefined, true);
+    });
+  });
+
+  function newEventDialog(slot?: { day: string; a: number; b: number }, repair?: {
+    title:string; days:string[]; message:ChatMessage; lead?:number; at:string|null;
+  }): void {
+    if (root.querySelector("dialog.direct-event[open]")) return;
+    if (slot && view==="day") {
+      today.usedGrid = true;
+      root.querySelector(".slot-help")?.setAttribute("hidden","");
+      try { localStorage.setItem("bh-grid-used","1"); } catch {}
+    }
+    hideTip();
+    clearGhost();
+    const now = clock();
+    const duration = s.settings.eventMinutes;
+    const next = Math.ceil((mins(nowHM(now)) + 1) / 30) * 30;
+    const start = slot?.a ?? (repair?.at ? mins(repair.at) : undefined) ?? (ymd(cur) === ymd(now) && next + duration < 1440 ? next : 540);
+    const end = slot?.b ?? Math.min(start + duration, 1439);
+    const recent = [...new Set(s.events.filter(x => !x.gone && x.start && x.touched).reverse().map(x => x.start!))].slice(0, 3);
+    const preset = (time: string, label: string) => `<button type="button" data-clock="${escapeHtml(time)}">${label}</button>`;
+    const periods = s.settings.periods;
+    const day = slot?.day ?? repair?.days[0] ?? ymd(cur);
+    const dialog = document.createElement("dialog");
+    dialog.className = slot ? "direct-event quick-slot" : "direct-event";
+    dialog.setAttribute("aria-label", "일정 추가");
+    dialog.innerHTML = `<form>
+      <strong>${slot ? `${theme().fd(day)} · ${hm(start)}–${hm(end)} · ${end - start}분` : "일정 추가"}</strong>
+      <small class="slot-conflict wide" role="status" hidden></small>
+      <input name="title" aria-label="일정 제목" placeholder="${slot ? "일정 제목 · Enter로 저장" : "일정 제목"}" required pattern=".*\\S.*" maxlength="80" autofocus>
+      <div class="pair-event">
+        <button type="button" data-pair aria-expanded="false">＋ 같은 시간에 일정 추가</button>
+        <input name="secondTitle" aria-label="두 번째 일정 제목" placeholder="두 번째 일정 제목" required pattern=".*\\S.*" maxlength="80" disabled hidden>
+      </div>
+      <label>날짜<input name="day" type="date" required value="${day}"></label>
+      <label>영역<select name="area"><option value="personal">개인</option><option value="school">학교</option><option value="outside">외부</option></select></label>
+      <label><input name="allDay" type="checkbox"> 종일</label>
+      <label data-relative>알림<select name="lead">${[...new Set([repair?.lead ?? s.settings.remindMinutes ?? 3, 0, 5, 10, 30, 60, -1])].map(n => `<option value="${n}">${n < 0 ? "없음" : n === 0 ? "시작할 때" : n + "분 전"}</option>`).join("")}</select></label>
+      <label data-absolute hidden>당일 알림 (선택)<input name="alarmTime" type="text" inputmode="numeric" placeholder="없음 · 예 1210" maxlength="5" pattern="(?:[01]?[0-9]|2[0-3]):?[0-5][0-9]" title="1210 또는 12:10처럼 입력하세요" disabled></label>
+      <fieldset><label>시작<input name="start" type="time" required value="${hm(start)}"></label>
+      <label>종료<input name="end" type="time" required value="${hm(end)}"></label></fieldset>
+      <small class="wide slot-notice" role="status" hidden></small>
+      <details class="extra-days"><summary>여러 날짜에 추가</summary><div>
+        <input type="date" aria-label="추가할 날짜" name="extra"><button type="button" data-extra>날짜 추가</button><button type="button" data-week>다음 주</button>
+      </div><div class="day-tags"></div></details>
+      <section class="clock-tools">
+        <div><input aria-label="숫자로 시각 입력" inputmode="numeric" maxlength="4" placeholder="예 1320" name="digits">
+        <label><input type="checkbox" name="keep"> 길이 유지</label></div>
+        <div>${periods.map((t,i) => preset(t, (i+1)+"교시")).join("")}</div>
+        <div>${preset(nowHM(now),"현재")}${preset(s.settings.lunch,"점심")}${periods.length ? preset(periods[periods.length-1].slice(-5),"수업 후") : ""}${preset(hm(Math.max(0,mins(s.settings.offWork)-10)),"퇴근 10분 전")}</div>
+        ${recent.length ? `<div>최근 ${recent.map(t => preset(t,t)).join("")}</div>` : ""}
+      </section>
+      <footer>${slot ? '<button type="button" data-expand>상세 설정</button><button type="button" data-interpret title="대화창처럼 분석해 선택한 시간에 넣기">대화로 해석</button>' : ""}<button type="button" data-cancel>취소</button><button type="submit">추가</button></footer>
+    </form>`;
+    root.append(dialog);
+    const form = dialog.querySelector("form")!;
+    const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
+    const times = form.querySelector("fieldset")!;
+    const a = field("start"), b = field("end");
+    field("allDay").onchange = () => {
+      times.hidden = times.disabled = field("lead").disabled = field("allDay").checked;
+      form.querySelector<HTMLElement>("[data-relative]")!.hidden = times.hidden;
+      form.querySelector<HTMLElement>("[data-absolute]")!.hidden = field("alarmTime").disabled = !times.hidden;
+      field("digits").disabled = times.hidden;
+      form.querySelector<HTMLElement>(".clock-tools")!.hidden = times.hidden;
+    };
+    const keep = field("keep");
+    keep.checked = !slot;
+    let span = end - start;
+    const days = new Set<string>();
+    const absoluteTime = () => {
+      const parts = /^([01]?\d|2[0-3]):?([0-5]\d)$/.exec(field("alarmTime").value);
+      return parts ? `${parts[1].padStart(2,"0")}:${parts[2]}` : "";
+    };
+    field("alarmTime").onblur = () => {
+      if (absoluteTime()) field("alarmTime").value = absoluteTime();
+    };
+    const alarmTime = (date: string): Date | null => {
+      const lead = Number(field("lead").value);
+      if (times.disabled) return absoluteTime() ? fromStamp(`${date}T${absoluteTime()}`) : null;
+      return a.value && lead >= 0 ? new Date(fromStamp(`${date}T${a.value}`).getTime() - lead * 60000) : null;
+    };
+    const notice = form.querySelector<HTMLElement>(".slot-notice")!;
+    const conflicts = form.querySelector<HTMLElement>(".slot-conflict")!;
+    const previewConflicts = () => {
+      const active = new Set([field("day").value, ...days]);
+      const now = clock();
+      const past = [...active].filter(d => {
+        const r = d && alarmTime(d);
+        return r && r <= now;
+      });
+      const invalid = !times.disabled && a.value && b.value && b.value <= a.value;
+      notice.textContent = invalid ? "종료 시각을 시작보다 늦게 정하세요" :
+        past.length ? `알림 시각이 지난 ${past.length}건은 알림 없이 저장돼요` :
+        times.disabled && absoluteTime() ? `당일 ${absoluteTime()}에 알림` : "";
+      notice.hidden = !notice.textContent;
+      const overlaps = !times.disabled && a.value && b.value > a.value ? s.events.filter(x =>
+        !x.gone && (!x.sample || s.settings.showSamples) && active.has(x.date) && x.start && x.start < b.value &&
+        (x.end ? mins(x.end) : mins(x.start) + duration) > mins(a.value)) : [];
+      const x = overlaps[0];
+      conflicts.hidden = !x;
+      conflicts.textContent = x ? `겹침 · ${active.size > 1 ? theme().fd(x.date) + " " : ""}${x.start} ${x.title}${overlaps.length > 1 ? " 외 "+(overlaps.length-1)+"건" : ""}` : "";
+      conflicts.title = conflicts.textContent;
+    };
+    form.addEventListener("input", e => {
+      if ((e.target as HTMLInputElement).name !== "title") previewConflicts();
+    });
+    form.addEventListener("change", previewConflicts);
+    const drawDays = () => {
+      days.delete(field("day").value);
+      previewConflicts();
+      const tags = form.querySelector<HTMLElement>(".day-tags")!;
+      tags.replaceChildren();
+      for (const d of [...days].sort()) {
+        const tag = document.createElement("button");
+        tag.type = "button";
+        tag.textContent = theme().fd(d) + " ×";
+        tag.title = "이 날짜 빼기";
+        tag.onclick = () => { days.delete(d); drawDays(); };
+        tags.append(tag);
+      }
+      form.querySelector("summary")!.textContent = days.size ? `전체 ${days.size+1}일에 추가` : "여러 날짜에 추가";
+      const count = (days.size+1)*(field("secondTitle").disabled ? 1 : 2);
+      form.querySelector("button[type=submit]")!.textContent = count > 1 ? `${count}건 추가` : "추가";
+    };
+    const addDate = () => {
+      if (field("extra").value) { days.add(field("extra").value); field("extra").value = ""; drawDays(); }
+    };
+    const pair = form.querySelector<HTMLButtonElement>("[data-pair]")!;
+    const second = field("secondTitle");
+    pair.onclick = () => {
+      const show = second.disabled;
+      second.hidden = second.disabled = !show;
+      pair.setAttribute("aria-expanded",String(show));
+      pair.textContent = show ? "− 두 번째 일정 빼기" : "＋ 같은 시간에 일정 추가";
+      const interpret = form.querySelector<HTMLButtonElement>("[data-interpret]");
+      if (interpret) interpret.hidden = show;
+      drawDays();
+      if (dialog.style.top) dialog.style.top = Math.max(8, Math.min(parseFloat(dialog.style.top),innerHeight-dialog.offsetHeight-8))+"px";
+      (show ? second : field("title")).focus();
+    };
+    field("day").onchange = drawDays;
+    form.querySelector<HTMLButtonElement>("[data-extra]")!.onclick = addDate;
+    form.querySelector<HTMLButtonElement>("[data-week]")!.onclick = () => {
+      if (field("day").value) days.add(plusWeek([...days,field("day").value].sort().at(-1)!));
+      drawDays();
+    };
+    if (repair) {
+      field("title").value = repair.title.slice(0,80);
+      repair.days.slice(1).forEach(d=>days.add(d));
+      drawDays();
+      form.querySelector("details")!.open = days.size > 0;
+      form.querySelector("strong")!.textContent = "등록할 날짜와 시각을 확인하세요";
+    }
+    const digits = field("digits");
+    const setClock = (spec: string) => {
+      const [from, to] = spec.split("-");
+      a.value = from;
+      if (to) b.value = to;
+      else if (keep.checked) b.value = hm(Math.min(mins(from) + span, 1439));
+      digits.value = "";
+      digits.setCustomValidity("");
+      b.setCustomValidity("");
+      if (b.value > a.value) span = mins(b.value) - mins(a.value);
+      previewConflicts();
+    };
+    digits.oninput = () => {
+      const v = digits.value;
+      digits.setCustomValidity(v ? "시각을 네 자리로 입력하세요" : "");
+      if (/^([01]\d|2[0-3])[0-5]\d$/.test(v)) setClock(v.slice(0,2) + ":" + v.slice(2));
+    };
+    form.querySelectorAll<HTMLButtonElement>("[data-clock]").forEach(btn => btn.onclick = () => setClock(btn.dataset.clock!));
+    for (const input of [a,b]) {
+      const nudge = (n: number) => {
+        if (!input.value) return;
+        input.value = hm(Math.max(0, Math.min(1439, mins(input.value) + n)));
+        input.dispatchEvent(new Event("input", {bubbles:true}));
+      };
+      input.onwheel = e => {
+        if (document.activeElement !== input || !e.deltaY) return;
+        e.preventDefault();
+        nudge(e.deltaY < 0 ? 5 : -5);
+      };
+      input.onkeydown = e => {
+        if (!["ArrowUp","ArrowDown"].includes(e.key)) return;
+        e.preventDefault();
+        nudge(e.key === "ArrowUp" ? 5 : -5);
+      };
+    }
+    a.oninput = () => {
+      if (a.value && keep.checked) b.value = hm(Math.min(mins(a.value) + span, 1439));
+      if (b.value > a.value) span = mins(b.value) - mins(a.value);
+      b.setCustomValidity("");
+    };
+    keep.onchange = () => {
+      if (keep.checked && a.value && b.value <= a.value) {
+        b.value = hm(Math.min(mins(a.value) + span, 1439));
+        b.setCustomValidity("");
+      }
+    };
+    b.oninput = () => { if (b.value > a.value) span = mins(b.value) - mins(a.value); b.setCustomValidity(""); };
+    dialog.onkeydown = (e) => e.stopPropagation();
+    dialog.onclose = () => {
+      dialog.remove();
+      if (slot) clearGhost();
+    };
+    form.querySelector<HTMLButtonElement>("[data-cancel]")!.onclick = () => dialog.close();
+    if (slot) {
+      form.querySelector<HTMLButtonElement>("[data-expand]")!.onclick = () => {
+        dialog.classList.remove("quick-slot");
+        dialog.style.removeProperty("left");
+        dialog.style.removeProperty("top");
+        form.querySelector("strong")!.textContent = "일정 추가";
+        field("title").focus();
+      };
+      form.querySelector<HTMLButtonElement>("[data-interpret]")!.onclick = () => {
+        const text = field("title").value.trim();
+        if (!text) return field("title").focus();
+        dialog.close();
+        putAt(slot.day, slot.a, slot.b, text);
+      };
+    }
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const title = field("title").value.trim();
+      if (!title || !dialog.open) return;
+      if (!times.disabled && b.value <= a.value) {
+        b.setCustomValidity("종료 시각을 시작보다 늦게 선택하세요.");
+        return void b.reportValidity();
+      }
+      const day = field("day").value;
+      const start = times.disabled ? null : a.value;
+      const end = times.disabled ? null : b.value;
+      const area = field("area").value as CalEvent["area"];
+      const now = clock();
+      addDate();
+      const alarm = alarmTime(day);
+      dialog.close();
+      const titles = second.disabled ? [title] : [title, second.value.trim()];
+      const added: CalEvent[] = [];
+      for (const date of [day,...days]) {
+        const r = alarmTime(date);
+        for (const name of titles) {
+          const item: CalEvent = {
+            id: newId(s,"e"), kind:"event", title:name, area, source:"직접 입력", createdAt:stamp(now),
+            date, start, end, provisional:false, reminders:r && r > now ? [stamp(r)] : [], touched:true,
+          };
+          s.events.push(item);
+          added.push(item);
+        }
+      }
+      const ev = added[0];
+      if (repair?.message.intake) {
+        const link = repair.message.intake;
+        link.repaired = [...(link.repaired ?? []), ...added.map(x => x.id)];
+      }
+      highlight = picked = ev.id;
+      record({ label: `「${title}」 ${added.length}건 넣기`, run: () => {
+        for (const x of added) x.gone = true;
+        void act(() => undefined);
+      } });
+      const when = `${theme().fd(day)} ${start ? start + "–" + end : "종일"}`;
+      for (const item of added.slice(0,titles.length)) log(s, { label: "넣음", msg: `${when} ${item.title}`, src: item.source, ref: item.id }, now);
+      cur = parseDay(day);
+      if (view === "memo" || view === "pri") view = "day";
+      const missed = alarm ? added.filter(x => !x.reminders.length).length : 0;
+      const warning = missed ? ` · 알림 시각이 지난 ${missed}건은 예약하지 않았어요` : "";
+      void act(() => undefined).then(() => {
+        if (!saveProblem && !pendingWrites) toast(`${when} 「${titles.join(" · ")}」 ${added.length > 1 ? added.length+"건 " : ""}추가했어요${warning}`, undefined, true);
+      });
+    };
+    // Return focus to a calendar control so ⌘Z undoes the addition, not text in the chat.
+    root.querySelector<HTMLButtonElement>("[data-new-event]")?.focus({ preventScroll: true });
+    previewConflicts();
+    dialog.showModal();
+    // In WKWebView the mouse-up that opened a dialog can leave focus on the dialog itself.
+    const titleInput = field("title");
+    titleInput.focus({preventScroll:true});
+    const recoverTitleFocus = () => {
+      const active = document.activeElement;
+      if (dialog.open && (active === dialog || active === document.body)) titleInput.focus({preventScroll:true});
+    };
+    dialog.addEventListener("focus", recoverTitleFocus);
+    window.requestAnimationFrame?.(recoverTitleFocus);
+    if (slot && (view !== "day" || today.school)) dialog.classList.add("centered");
+    if (slot && view === "day" && today.school) markSchool(start,end);
+    if (slot && view === "day") {
+      const grid = root.querySelector<HTMLElement>(".dtg");
+      if (!grid) return;
+      drawGhost(grid, start, end);
+      const box = grid.querySelector(".sg.ghost")?.getBoundingClientRect();
+      if (box) {
+        dialog.style.left = `${Math.max(8, Math.min(box.left, innerWidth - dialog.offsetWidth - 8))}px`;
+        const y = box.bottom + 6;
+        dialog.style.top = `${y + dialog.offsetHeight < innerHeight - 8 ? y : Math.max(8, box.top - dialog.offsetHeight - 6)}px`;
+      }
+    }
   }
 
   /** 다른 날로: keeps the time, moves the reminders with it. */
@@ -2483,7 +3275,9 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     // 링크·파일 (11-11): open what is on it, or put a file, a folder or the copied link on it — no 상세 창.
     const lk = e.kind === "event" || e.kind === "task" ? e.links ?? [] : null;
     const links = lk === null ? "" : `<div class="cm-h">링크·파일</div>${lk.map((l, i) => `<button data-lkopen="${e.id}|${i}" class="cm-lk">${linkIcon(l.href)}<span>${escapeHtml(linkName(l))}</span></button>`).join("")}${adapter.pickFile ? '<button data-cmlink="file">파일 붙이기…</button><button data-cmlink="folder">폴더 붙이기…</button>' : ""}<button data-cmlink="paste">복사한 링크 붙이기</button><div class="cm-sep"></div>`;
-    el.innerHTML = `${links}<div class="cm-h">「${escapeHtml(e.title)}」 날짜 옮기기</div>${pick("tomorrow", "내일")}${pick("weekday", "다음 평일")}${pick("nextweek", "다음 주 같은 요일")}
+    const ops = !adapter.recordAction && (e.kind === "event" || e.kind === "task") ?
+      `<div class="row-actions">${[["dup","복제"],["week","다음 주 복제"],["del","지우기"]].map(([code,text]) => `<button data-row="${e.id}" data-bulk="${code}">${text}</button>`).join("")}</div>` : "";
+    el.innerHTML = `${ops}${links}<div class="cm-h">「${escapeHtml(e.title)}」 날짜 옮기기</div>${pick("tomorrow", "내일")}${pick("weekday", "다음 평일")}${pick("nextweek", "다음 주 같은 요일")}
       <div class="cm-cal"><div class="cm-mh"><button data-mvm="-1" aria-label="이전 달">‹</button><b>${m.getFullYear()}. ${m.getMonth() + 1}.</b><button data-mvm="1" aria-label="다음 달">›</button></div><div class="cm-g">${DOW_MON.split("").map((d) => `<i>${d}</i>`).join("")}${cells.map((d) => `<button data-mv="${ymd(d)}" class="${d.getMonth() === m.getMonth() ? "" : "out"} ${ymd(d) === ymd(clock()) ? "td" : ""}">${d.getDate()}</button>`).join("")}</div></div>`;
     el.hidden = false;
     if (x || y) {
@@ -2514,6 +3308,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       el.style.left = `${Math.max(6, b.left - base.left)}px`;
       el.style.top = `${b.bottom - base.top + 6}px`;
     }
+    if (el.hidden) reveal(el, "translateY(-6px)");
     el.hidden = false;
   }
 
@@ -2530,7 +3325,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     else s.tasks.push(made);
     x.gone = true;
     for (const m of s.chat) if (m.refs?.includes(x.id)) m.refs = m.refs.map((r) => (r === x.id ? made.id : r));
-    undoStack.push({ label: `「${x.title}」 ${made.kind === "event" ? "일정으로" : "할 일로"}`, run: () => {
+    record({ label: `「${x.title}」 ${made.kind === "event" ? "일정으로" : "할 일로"}`, run: () => {
       made.gone = true;
       x.gone = false;
       void act(() => undefined);
@@ -2559,7 +3354,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
         x.tags = [...new Set([...add, ...tagsOf(x).filter(isClassTag)])].slice(0, 3);
         n++;
       }
-      undoStack.push({ label: `AI 태그 ${n}개`, run: () => {
+      record({ label: `AI 태그 ${n}개`, run: () => {
         for (const [x, t] of was) x.tags = t;
         void act(() => undefined);
       } });
@@ -2591,7 +3386,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     }
     memo.edit = null;
     memo.tags = memo.tags.filter((t) => t !== from);
-    undoStack.push({ label: `태그 #${from}`, run: () => {
+    record({ label: `태그 #${from}`, run: () => {
       for (const [x, t] of was) x.tags = t;
       void act(() => undefined);
     } });
@@ -2600,6 +3395,117 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   }
 
   /** 복제 (panel): the same entry once more, opened in the panel. One ⌘Z takes it away. */
+  const selection = new Set<string>();
+  let selectionAnchor = "";
+  function collect(ids: string[]): Timed[] {
+    return [...new Set(ids)].map(id => findEntry(s,id)).filter((x): x is Timed => !!x && !x.gone && (x.kind === "event" || x.kind === "task"));
+  }
+  function chosen(): Timed[] {
+    if (selection.size) return collect([...selection]);
+    if (mergeSel.size) return collect([...mergeSel]);
+    const active = (document.activeElement as HTMLElement)?.closest<HTMLElement>("[data-ev]")?.dataset.ev;
+    const id = detailId ?? active ?? picked;
+    if (!id || (!detailId && !active && ![...root.querySelectorAll<HTMLElement>("#bhMain [data-ev]")].some(el => el.dataset.ev === id && el.getClientRects().length))) return [];
+    return collect([id]);
+  }
+  function drawSelection(): void {
+    root.querySelectorAll(".multi-picked").forEach(el => el.classList.remove("multi-picked"));
+    root.querySelector(".bulk-bar")?.remove();
+    if (!selection.size) return;
+    root.querySelectorAll<HTMLElement>("#bhMain [data-ev]").forEach(el => {
+      if (selection.has(el.dataset.ev!)) el.classList.add("multi-picked");
+    });
+    root.insertAdjacentHTML("beforeend", `<div class="bulk-bar" role="toolbar" aria-label="선택 항목">
+      <b>${selection.size}개 선택</b><button data-bulk="edit">일괄 수정</button><button data-bulk="dup">복제</button><button data-bulk="del">지우기</button><button data-bulk="clear">해제</button></div>`);
+  }
+  function clearSelection(): void {
+    selection.clear();
+    selectionAnchor = "";
+    mergeSel.clear();
+    drawSelection();
+  }
+  function changeRows(rows: Timed[], title: string, mutate: (x:Timed,i:number) => void): void {
+    if (!rows.length) return;
+    const before = structuredClone(rows);
+    rows.forEach((x,i) => { mutate(x,i); x.touched = true; x.draft = false; });
+    const label = `${rows.length}개 ${title}`;
+    record({ label, run: () => {
+      rows.forEach((x,i) => restoreRow(x, before[i]));
+      void act(() => undefined);
+    } });
+    log(s,{label:title,msg:label,src:adapter.origin,ref:rows[0].id},clock());
+    clearSelection();
+    void act(() => undefined);
+    toast(label,undefined,true);
+  }
+  function announceCopies(copies: Timed[]): void {
+    if (!copies.length) return;
+    const label = `${copies.length}개 복제`;
+    record({label,run: () => { copies.forEach(t => t.gone = true); void act(() => undefined); }});
+    clearSelection();
+    highlight = picked = copies[0].id;
+    void act(() => undefined);
+    toast(label,undefined,true);
+  }
+  function copyRows(rows: Timed[], day?: string, start?: string): void {
+    announceCopies(rows.map(x => insertCopy(s,x,clock(),day,start)));
+  }
+
+  function sheet(title:string, html:string): HTMLDialogElement {
+    hideTip();
+    const box = document.createElement("dialog");
+    box.className = "direct-event tool-sheet";
+    box.setAttribute("aria-label",title);
+    box.innerHTML = `<header><strong>${escapeHtml(title)}</strong><button type="button" aria-label="닫기" data-dismiss>${ICON.x}</button></header>${html}`;
+    root.append(box);
+    box.querySelector<HTMLButtonElement>("[data-dismiss]")!.onclick = () => box.close();
+    box.onkeydown = e => e.stopPropagation();
+    box.onclose = () => box.remove();
+    box.showModal();
+    return box;
+  }
+
+  function bulkEdit(rows: Timed[]): void {
+    if (!rows.length) return;
+    const box = sheet(`${rows.length}개 일괄 수정`, `<form>
+      <div class="wide item-list">${rows.map(x => `<div>${escapeHtml(x.title)} · ${theme().fd(dayOf(x))}</div>`).join("")}</div>
+      <label>같은 날짜로 이동<input type="date" name="date"></label><label>시각 변경<input type="time" name="start" max="23:58"></label>
+      <label>중요도<select name="star"><option value="">유지</option><option value="0">없음</option><option value="1">노랑</option><option value="2">빨강</option></select></label>
+      <label data-relative>알림<select name="lead"><option value="">유지</option><option value="-1">없음</option><option value="0">시작할 때</option>${[3,5,10,30,60].map(m=>`<option value="${m}">${m}분 전</option>`).join("")}</select></label>
+      <div class="wide" role="alert"></div><footer><button type="submit">일괄 적용</button></footer></form>`);
+    const form = box.querySelector("form")!;
+    form.onsubmit = e => {
+      e.preventDefault();
+      const data = new FormData(form);
+      const read = (k:string) => String(data.get(k) ?? "");
+      const day = read("date"), at = read("start"), star = read("star"), lead = read("lead");
+      const error = box.querySelector<HTMLElement>("[role=alert]")!;
+      if (!day && !at && !star && !lead) { error.textContent = "바꿀 항목을 하나 이상 선택하세요"; return; }
+      const reminders = rows.map(x => {
+        const time = at || (x.kind === "event" ? x.start : x.dueTime);
+        return time && (day || !(x.kind === "task" && x.noDue)) ? new Date(fromStamp(`${day || dayOf(x)}T${time}`).getTime() - Number(lead)*60000) : null;
+      });
+      if (lead && lead !== "-1" && reminders.some(r => !r || r <= clock())) { error.textContent = "날짜와 시각을 확인하세요. 미래 알림만 설정할 수 있어요."; return; }
+      box.close();
+      changeRows(rows,"변경",(x,i) => {
+        if (day || at) place(x,day || dayOf(x),at || undefined);
+        if (star) x.star = Number(star) as 0|1|2;
+        if (lead) x.reminders = lead === "-1" ? [] : [stamp(reminders[i]!)];
+      });
+    };
+  }
+  function bulkAction(action:string, rows = chosen()): void {
+    if (action === "clear") { clearSelection(); return render(); }
+    if (!rows.length) return toast("먼저 일정이나 할 일을 선택하세요");
+    if (action === "edit") return bulkEdit(rows);
+    if (action === "dup") return copyRows(rows);
+    if (action === "week") return announceCopies(rows.map(x => insertCopy(s,x,clock(),plusWeek(dayOf(x)))));
+    if (action === "del") {
+      picked = null;
+      return changeRows(rows,"지움",x => { x.gone = true; });
+    }
+  }
+
   function duplicateEntry(id: string): void {
     const x = findEntry(s, id);
     if (!x) return;
@@ -2609,7 +3515,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     else if (y.kind === "period") s.periods.push(y);
     else s.notes.push(y);
     detailId = y.id;
-    undoStack.push({ label: `「${x.title}」 복제`, run: () => {
+    record({ label: `「${x.title}」 복제`, run: () => {
       y.gone = true;
       void act(() => undefined);
     } });
@@ -2625,7 +3531,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     const wd = parseDay(x.kind === "event" ? x.date : x.due).getDay();
     const r: Routine = { id: newId(s, "r"), title: x.title.slice(0, 60), at, repeat: wd >= 1 && wd <= 5 ? "weekdays" : [wd], done: [], createdAt: stamp(clock()) };
     s.routines.push(r);
-    undoStack.push({ label: `루틴 「${r.title}」`, run: () => {
+    record({ label: `루틴 「${r.title}」`, run: () => {
       r.gone = true;
       void act(() => undefined);
     } });
@@ -2698,7 +3604,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     s.chat.push({ id: newId(s, "c"), at: stamp(now), who: "me", text: v, kind: "text", src });
     const label = repeat === "daily" ? "매일" : repeat === "weekdays" ? "평일" : (repeat as number[]).map((d) => "일월화수목금토"[d]).join("·");
     s.chat.push({ id: newId(s, "c"), at: stamp(now), who: "ai", text: `루틴 · ${label} ${at}${r.end ? `–${r.end}` : ""} ${r.title}` });
-    undoStack.push({ label: `루틴 「${r.title}」`, run: () => {
+    record({ label: `루틴 「${r.title}」`, run: () => {
       r.gone = true;
       void act(() => undefined);
     } });
@@ -2739,7 +3645,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     if (made.kind === "event") s.events.push(made);
     else s.tasks.push(made);
     userAction({ type: "cancel", ref: x.id }, false, false);
-    undoStack.push({ label: `「${x.title}」 ${to === "event" ? "일정" : "할 일"}으로`, run: () => {
+    record({ label: `「${x.title}」 ${to === "event" ? "일정" : "할 일"}으로`, run: () => {
       made.gone = true;
       userAction({ type: "restore", ref: x.id }, false, false);
       void act(() => undefined);
@@ -2860,6 +3766,8 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   /* ---------- alarms ---------- */
 
   function syncAlarms(): void {
+    if (saveProblem || pendingWrites || unreadable) { alarmsPending = true; return; }
+    alarmsPending = false;
     const now = clock().getTime();
     for (let i = testAlarms.length - 1; i >= 0; i--) if (testAlarms[i].atMs < now - 60_000 || s.firedAlarms.includes(testAlarms[i].key)) testAlarms.splice(i, 1);
     void adapter.scheduleAlarms([...upcomingAlarms(s, clock()), ...testAlarms]);
@@ -2961,11 +3869,11 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     let note = "";
     if (target && (a.type === "toggleTask" || a.type === "toggleSub")) {
       const again = { ...a };
-      if (undoable) undoStack.push({ label: a.type === "toggleTask" ? `「${target.title}」 체크` : "하위 할 일 체크", run: () => userAction(again, true, false) });
+      if (undoable) record({ label: a.type === "toggleTask" ? `「${target.title}」 체크` : "하위 할 일 체크", run: () => userAction(again, true, false) });
     } else if (target && a.type === "cancel" && !target.gone) {
       const ref = target.id;
       const provisional = target.kind === "event" && !!target.provisional;
-      if (undoable) undoStack.push({ label: `「${target.title}」 ${provisional ? "취소" : "지우기"}`, run: () => userAction({ type: "restore", ref }, true, false) });
+      if (undoable) record({ label: `「${target.title}」 ${provisional ? "취소" : "지우기"}`, run: () => userAction({ type: "restore", ref }, true, false) });
       note = `${provisional ? "취소했어요" : "지웠어요"}: 「${target.title}」`;
     } else if (target && a.type === "confirm") note = `확정했어요: 「${target.title}」`;
     if (undoStack.length > 30) undoStack.shift();
@@ -2976,7 +3884,16 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     if (target && a.type === "toggleTask" && target.kind === "task") note = target.done ? `완료: 「${target.title}」` : `완료 취소: 「${target.title}」`;
     else if (target && a.type === "toggleSub" && target.kind === "task") note = `하위 할 일 체크 · 「${target.title}」`;
     if (note && undoable) toast(note, undefined, a.type !== "confirm");
-    if (refresh) void act(() => undefined);
+    if (refresh) {
+      const finishing = a.type === "toggleTask" ? root.querySelector(".finishing") : null;
+      if (finishing) {
+        void save().then(syncAlarms);
+        const anim = finishing.getAnimations().find(x => x.effect?.getTiming().duration === 220);
+        if (anim) { void anim.finished.then(render,render); return; }
+        return render();
+      }
+      void act(() => undefined);
+    }
   }
 
   function copyText(text: string): void {
@@ -2990,10 +3907,96 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     render();
   }
 
+  function setMore(open: boolean) {
+    const button = root.querySelector<HTMLElement>("[data-more]");
+    const menu = root.querySelector<HTMLElement>("#bhMore");
+    if (!menu || !button) return;
+    menu.hidden = !open;
+    button.setAttribute("aria-expanded", String(open));
+    if (!open) return;
+    const rect = button.getBoundingClientRect();
+    const base = root.getBoundingClientRect();
+    menu.style.right = `${Math.max(6, base.right - rect.right)}px`;
+    menu.style.top = `${rect.bottom - base.top + 5}px`;
+    menu.querySelector("button")?.focus();
+    reveal(menu, "translateY(-4px)");
+  }
   const onClick = (ev: MouseEvent) => {
     const t = ev.target as HTMLElement;
     const q = <T extends HTMLElement = HTMLElement>(sel: string) => t.closest<T>(sel);
     const now = clock();
+    const trigger = q<HTMLButtonElement>("[data-choices]");
+    if (trigger) {
+      const panel = root.querySelector<HTMLElement>("#"+trigger.dataset.choices)!;
+      if (panel.matches(":popover-open")) return panel.hidePopover();
+      const rect = trigger.getBoundingClientRect();
+      panel.ontoggle = () => trigger.setAttribute("aria-expanded",String(panel.matches(":popover-open")));
+      panel.showPopover();
+      panel.style.left = Math.max(6,Math.min(innerWidth-panel.offsetWidth-6,rect.left))+"px";
+      panel.style.top = (rect.bottom+panel.offsetHeight+8 < innerHeight ? rect.bottom+4 : Math.max(4,rect.top-panel.offsetHeight-4))+"px";
+      (panel.querySelector<HTMLButtonElement>("button[aria-pressed=true]") ?? panel.querySelector("button"))?.focus({preventScroll:true});
+      return;
+    }
+    const options = q(".quiet-options");
+    if (options) {
+      options.hidePopover?.();
+      const key = options.id;
+      window.requestAnimationFrame?.(()=>root.querySelector<HTMLButtonElement>(`[data-choices="${key}"]`)?.focus({preventScroll:true}));
+    }
+    if (q("[data-more]")) {
+      closeFind();
+      pickMonth = null;
+      renderPick();
+      return setMore(!!root.querySelector("#bhMore[hidden]"));
+    }
+    if (root.querySelector("#bhMore:not([hidden])")) setMore(false);
+    if (q("[data-rebalance]")) {
+      autoPanel = true;
+      try { localStorage.removeItem("bh-panel-w"); } catch { /* session only */ }
+      panelW = recommendedPanel();
+      relayout();
+      return toast("창 크기에 맞춰 대화창 너비를 조절해요");
+    }
+    if (q("[data-review]")) return reviewIntake(q("[data-intake]")!.dataset.intake!,q("[data-review]")!.dataset.review!);
+    if (q("[data-go-result]")) {
+      const x = collect([q("[data-go-result]")!.dataset.goResult!])[0];
+      if (x) {
+        clearSelection();
+        highlight = picked = x.id;
+        openDay(x.kind === "task" && x.noDue ? ymd(clock()) : dayOf(x));
+        compactAt = null;
+        setDetail(x.id);
+      }
+      return;
+    }
+    if (q("[data-commands]")) return commands();
+    if (q("[data-bulk]")) {
+      const id = q("[data-bulk]")!.dataset.row;
+      ctxMenu = null;
+      renderCtx();
+      return bulkAction(q("[data-bulk]")!.dataset.bulk!, id ? collect([id]) : chosen());
+    }
+    if (q("[data-late]")) return bulkEdit(s.tasks.filter(x => !x.gone && !x.done && !x.noDue && x.due < ymd(clock())));
+    if (q("[data-expand-detail]")) {
+      compactAt = null;
+      return renderDetail();
+    }
+    if (q("[data-fast-rem]") && detailId) {
+      const entry = findEntry(s, detailId);
+      if (!entry || (entry.kind !== "event" && entry.kind !== "task")) return;
+      if (entry.kind === "event" ? !entry.start : !entry.dueTime || entry.noDue) return toast("먼저 시작 또는 마감 시각을 정하세요");
+      const stamp = reminderFrom(entry, q("[data-fast-rem]")!.dataset.fastRem + "분 전");
+      if (!stamp || fromStamp(stamp) <= clock()) return toast("이미 지난 알림 시각이에요");
+      return editEntry(detailId, "알림", x => {
+        if (x.kind === "event" || x.kind === "task") x.reminders = [...new Set([...x.reminders, stamp])].sort();
+      });
+    }
+    if (q("[data-retry-save]")) {
+      void act(() => undefined).then(() => { if (!saveProblem && !pendingWrites) toast("다시 저장했어요"); });
+      return;
+    }
+    if (q("dialog.direct-event")) return;
+    if (q("[data-new-event]")) return newEventDialog();
     if (q("[data-alarm]")) return void answer(q("[data-alarm]")!.dataset.alarm as "done" | "snooze");
     // 남은 시간 칸 · 기한 다시 정하기 창.
     if (q("[data-rem]")) {
@@ -3068,7 +4071,9 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     }
     if (q("[data-drag]")) return;
     if (q("[data-undo]")) return undo();
+    if (q("[data-focus-day]")) return dayFocus(!focusedDay);
     if (q("[data-panel]")) {
+      if (focusedDay) return setChat(!chatOpen);
       const open = q("[data-panel]")!.dataset.panel === "open";
       // Too narrow for the panel: the button slides the drawer in and out.
       if (sideCapable && !wideEnough()) return setChat(open);
@@ -3229,9 +4234,25 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       renderCtx();
     }
     if (q("[data-ev]")) picked = q("[data-ev]")!.dataset.ev!;
+    if (q("[data-school-settings]")) {
+      setGroup = "school";
+      settingsOpen = true;
+      return renderSettings();
+    }
+    if (q(".period-cell, [data-school-add], .school-event") && barJustDragged && ev.detail) return;
+    if (q(".period-cell")) {
+      const cell = q(".period-cell")!;
+      return newEventDialog({day:ymd(cur),a:Number(cell.dataset.from),b:Number(cell.dataset.to)});
+    }
+    if (q("[data-school-add]")) {
+      const row = q(".school-row")!;
+      return newEventDialog({ day: ymd(cur), a:Number(row.dataset.a), b:Number(row.dataset.b) });
+    }
     if (q("[data-dr]")) {
-      today.range = q("[data-dr]")!.dataset.dr === "all" ? "all" : "work";
+      today.school = q("[data-dr]")!.dataset.dr === "school";
+      if (!today.school) today.range = q("[data-dr]")!.dataset.dr === "all" ? "all" : "work";
       try {
+        localStorage.setItem("bh-school", today.school ? "on" : "off");
         localStorage.setItem("bh-dayrange", today.range);
       } catch {
         /* not kept */
@@ -3257,8 +4278,22 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       }
       return render();
     }
+    if (q("[data-show-done]")) {
+      const wasOpen = openFolds.has("done");
+      if (wasOpen) openFolds.delete("done");
+      else openFolds.add("done");
+      const fold = root.querySelector<HTMLDetailsElement>(".tl details[data-fold=done]");
+      if (fold) fold.open = !wasOpen;
+      render();
+      const next = root.querySelector<HTMLElement>(wasOpen ? "[data-show-done]" : ".tl details[data-fold=done] summary");
+      next?.focus({ preventScroll:true });
+      next?.scrollIntoView?.({ block: wasOpen ? "nearest" : "start" });
+      return;
+    }
     if (q("[data-tf]")) {
-      today.filter = q("[data-tf]")!.dataset.tf as TodayOpts["filter"];
+      const filter = q("[data-tf]")!.dataset.tf as TodayOpts["filter"];
+      today.filter = today.filter === filter ? "all" : filter;
+      clearSelection();
       return render();
     }
     if (q("[data-star]")) return cycleStar(q("[data-star]")!.dataset.star!);
@@ -3335,12 +4370,14 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       if (q("[data-droutine]")) return toRoutine(id);
     }
     const POP = ".strip [data-ev], .dstrip [data-ev], .dtg [data-ev], .tl .task[data-ev] .tn, .ups .ms[data-ev], .ups .blb[data-ev], .dta .chip[data-ev], .phv .prow[data-ev] .tn, .phv .pup[data-ev], .phv .pnt[data-ev]";
+    const dayChip = q(".off-hour, .dta button.chip[data-ev], .school-event, .focus-item");
+    if (dayChip && !adapter.recordAction) return openDetail(dayChip.dataset.ev!, dayChip);
     if ((view === "day" || view === "pri") && (q(POP) || q(".quad .mq[data-ev] .tn")) && !q("button, [role=checkbox], input")) {
       const hit = q<HTMLElement>(POP) ?? q<HTMLElement>(".quad .mq[data-ev] .tn")!;
       const t = hit.dataset.ev ? hit : hit.closest<HTMLElement>("[data-ev]")!;
       // Mac: a click opens the 상세 편집 panel (the hover card is the preview). The phone (changes
       // travel as actions only) keeps the small card with its buttons.
-      if (!adapter.recordAction) return openDetail(t.dataset.ev!);
+      if (!adapter.recordAction) return openDetail(t.dataset.ev!, t);
       const r = t.getBoundingClientRect();
       const base = root.getBoundingClientRect();
       const x = t.tagName === "TR" ? ev.clientX - base.left + 12 : r.left - base.left;
@@ -3368,7 +4405,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       // 「지난 가승인 n개 모두 있었음」: all at once, one ⌘Z brings them back to 가승인.
       const past = s.events.filter((e) => !e.gone && e.provisional && e.date < ymd(clock()));
       for (const e of past) e.provisional = false;
-      undoStack.push({ label: `지난 가승인 ${past.length}개 확정`, run: () => {
+      record({ label: `지난 가승인 ${past.length}개 확정`, run: () => {
         for (const e of past) e.provisional = true;
         void act(() => undefined);
       } });
@@ -3421,7 +4458,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       const fixes = dictationFixes(s, fixSkip);
       const was = fixes.map((f) => [f.x, f.x.title] as const);
       for (const f of fixes) f.x.title = f.to;
-      undoStack.push({ label: `받아쓰기 교정 ${fixes.length}건`, run: () => {
+      record({ label: `받아쓰기 교정 ${fixes.length}건`, run: () => {
         for (const [x, title] of was) x.title = title;
         void act(() => undefined);
       } });
@@ -3456,7 +4493,18 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     }
     if (q("[data-fopen]")) return void findOpen(q("[data-fopen]")!.dataset.fopen!);
     if (!q(".find") && !q("#bhFindRes")) closeFind();
-    if (q("[data-tdone]")) return userAction({ type: "toggleTask", ref: q("[data-tdone]")!.dataset.tdone! });
+    if (q("[data-tdone]")) {
+      const row = q(".tl .task[data-task]");
+      if (row?.classList.contains("finishing")) return;
+      if (row) {
+        const anim = motion(row,[{opacity:1},{opacity:.85,offset:.38},{opacity:0,transform:"translateX(10px) scaleY(.2)"}],220);
+        if (anim) {
+          row.classList.add("finishing");
+          row.querySelector(".ck")?.classList.add("on");
+        }
+      }
+      return userAction({ type: "toggleTask", ref: q("[data-tdone]")!.dataset.tdone! });
+    }
     if (q("[data-aiok]")) return userAction({ type: "aiAccept", ref: q("[data-aiok]")!.dataset.aiok! });
     if (q("[data-aino]")) return userAction({ type: "aiDismiss", ref: q("[data-aino]")!.dataset.aino! });
     if (q("[data-sub]")) {
@@ -3476,7 +4524,11 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       printRoot.hidden = false;
       return;
     }
+    if (q("[data-refresh-service]")) return void loadCalendars();
+    if (q("[data-service],[data-ai-settings]")) return openService();
     if (q("[data-settings]")) {
+      closeFind();
+      resetAiPanel();
       settingsOpen = !settingsOpen;
       if (settingsOpen) void loadCalendars();
       if (settingsOpen) renderSettings();
@@ -3485,8 +4537,20 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     }
     if (q("[data-setg]")) {
       const g = q("[data-setg]")!.dataset.setg!;
+      resetAiPanel();
       setGroup = setGroup === g ? null : g;
-      return renderSettings();
+      renderSettings();
+      if (setGroup) reveal(root.querySelector("#bhSettings .set-gr.open"), "translateY(-4px)", 140);
+      return;
+    }
+    if (q("[data-ai-provider]")) {
+      const id = q("[data-ai-provider]")!.dataset.aiProvider as AiProvider;
+      if (aiBusy || id === chosenProvider()) return;
+      resetAiPanel();
+      providerDraft = id;
+      renderSettings();
+      root.querySelector<HTMLInputElement>("[data-claude-key]")?.focus();
+      return;
     }
     if (q("[data-claude]")) return void claudeAction(q("[data-claude]")!.dataset.claude!);
     if (q("[data-pinwidget]")) {
@@ -3519,7 +4583,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       const r = s.routines.find((x) => x.id === q("[data-rtdel]")!.dataset.rtdel);
       if (!r) return;
       r.gone = true;
-      undoStack.push({ label: `루틴 「${r.title}」 지움`, run: () => {
+      record({ label: `루틴 「${r.title}」 지움`, run: () => {
         r.gone = undefined;
         void act(() => undefined);
       } });
@@ -3537,6 +4601,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     }
     if (q("[data-guide]")) {
       guideOpen = true;
+      resetAiPanel();
       settingsOpen = false;
       root.querySelector<HTMLElement>("#bhSettings")!.hidden = true;
       void loadCalendars();
@@ -3552,7 +4617,9 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     if (q("#bhGuide")) return;
     if (q("#bhSettings")) return;
     if (q("[data-v]")) {
+      clearSelection(); picked = null;
       view = q("[data-v]")!.dataset.v as ViewName;
+      if (focusedDay) return dayFocus(false);
       return render();
     }
     if (q("[data-datepick]")) {
@@ -3564,6 +4631,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       return renderPick();
     }
     if (q("[data-pickgo]")) {
+      clearSelection(); picked = null;
       cur = parseDay(q("[data-pickgo]")!.dataset.pickgo!);
       pickMonth = null;
       renderPick();
@@ -3574,7 +4642,9 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       renderPick();
     }
     if (q("[data-nav]")) {
+      clearSelection(); picked = null;
       const n = Number(q("[data-nav]")!.dataset.nav);
+      if (!n && (view === "memo" || view === "pri")) return openDay(ymd(clock()));
       if (!n) cur = parseDay(ymd(clock()));
       else if (view === "month") cur = new Date(cur.getFullYear(), cur.getMonth() + n, 1);
       else cur = addDays(cur, n * (view === "week" ? 7 : 1));
@@ -3596,6 +4666,48 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
 
   const onKey = (e: KeyboardEvent) => {
     const el = e.target as HTMLElement;
+    if (e.key === "Escape" && root.querySelector("#bhMore:not([hidden])")) {
+      e.stopPropagation();
+      setMore(false);
+      return root.querySelector<HTMLElement>("[data-more]")?.focus();
+    }
+    const menu = el.closest<HTMLElement>(".quiet-options");
+    if (menu && ["ArrowDown","ArrowUp","Escape"].includes(e.key)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key==="Escape") {
+        menu.hidePopover();
+        return root.querySelector<HTMLButtonElement>(`[data-choices="${menu.id}"]`)?.focus();
+      }
+      const buttons = Array.from(menu.querySelectorAll("button"));
+      buttons[(buttons.indexOf(el as HTMLButtonElement)+(e.key==="ArrowDown" ? 1 : -1)+buttons.length)%buttons.length]?.focus();
+      return;
+    }
+    if (el.matches(".period-cell") && ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key) && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      const lines = Array.from(root.querySelectorAll(".period-line"));
+      const line = el.closest(".period-line")!;
+      const columns = Array.from(line.querySelectorAll<HTMLElement>(".period-cell"));
+      const step = e.key==="ArrowUp" || e.key==="ArrowLeft" ? -1 : 1;
+      const horizontal = e.key==="ArrowLeft" || e.key==="ArrowRight";
+      const cells = horizontal ? Array.from(root.querySelectorAll<HTMLElement>(".period-cell")) :
+        Array.from(lines[lines.indexOf(line)+step]?.querySelectorAll<HTMLElement>(".period-cell") ?? []);
+      const next = cells[horizontal ? cells.indexOf(el)+step : Math.min(columns.indexOf(el),cells.length-1)];
+      next?.focus();
+      return;
+    }
+    if (el.matches(".task-entry input") && !e.isComposing) {
+      if (e.key === "Tab" && !e.shiftKey && lastTask && !(el as HTMLInputElement).value &&
+          root.querySelector(`.tl [data-task="${lastTask}"]`)) {
+        e.preventDefault();
+        openFolds.add("subs:" + lastTask);
+        render();
+        root.querySelector<HTMLInputElement>(`.tl [data-subadd="${lastTask}"]`)?.focus();
+      }
+      if (e.key === "Escape") el.blur();
+      return;
+    }
     if (el.matches("[data-repin]") && !e.isComposing && (e.key === "Enter" || e.key === "Escape")) {
       e.preventDefault();
       e.stopPropagation();
@@ -3604,6 +4716,11 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       m.reporting = false;
       if (e.key === "Enter") saveReport(m, (el as HTMLInputElement).value.trim());
       return void save().then(render);
+    }
+    if (el.matches("[data-claude-key]") && e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      e.stopPropagation();
+      return void claudeAction("save");
     }
     if (el.matches("[data-desk-sc]")) return recordShortcut(e, el as HTMLInputElement);
     if (el.matches("[data-resize]") && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
@@ -3616,8 +4733,8 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       e.stopPropagation();
       const t = timeField((el as HTMLInputElement).value);
       if (t) {
-        const step = e.key === "ArrowUp" ? 10 : -10;
-        const mv = (h: string) => hm(Math.max(0, Math.min(23 * 60 + 50, Math.round((mins(h) + step) / 10) * 10)));
+        const step = (e.key === "ArrowUp" ? 1 : -1) * (e.shiftKey ? 5 : 10);
+        const mv = (h: string) => hm(Math.max(0, Math.min(23 * 60 + 59, mins(h) + step)));
         (el as HTMLInputElement).value = t.end ? `${mv(t.start)}~${mv(t.end)}` : mv(t.start);
       }
       return;
@@ -3644,10 +4761,11 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       e.preventDefault();
       e.stopPropagation();
       detailField(el as HTMLInputElement);
-      if (el.dataset.df === "rem" || el.dataset.df === "tag") (el as HTMLInputElement).value = "";
+      if (el.dataset.df === "tag") (el as HTMLInputElement).value = "";
       return;
     }
-    if (el.matches?.("#bhDetail [data-df]") && e.key === "Escape") {
+    if (el.matches?.("#bhDetail [data-df]") && e.key === "Escape" && !e.isComposing) {
+      el.dataset.discard = "true";
       e.stopPropagation();
       return setDetail(null);
     }
@@ -3660,6 +4778,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       render();
       return root.querySelector<HTMLInputElement>("#bhIn")?.focus();
     }
+    if (e.key === "Escape" && el.id === "bhFind") { e.stopPropagation(); return; }
     if (e.key === "Escape") {
       if (pickMonth) {
         pickMonth = null;
@@ -3685,16 +4804,18 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
         guideOpen = false;
         renderGuide();
       } else if (settingsOpen) {
+        resetAiPanel();
         settingsOpen = false;
         root.querySelector<HTMLElement>("#bhSettings")!.hidden = true;
       } else if (chatOpen) setChat(false);
+      else if (focusedDay) return dayFocus(false);
       else return;
       // Back to the always-open input, like closing a sheet in a Mac app.
       root.querySelector<HTMLInputElement>("#bhIn")?.focus();
       return;
     }
     if (e.key !== "Enter" || e.isComposing) {
-      if (e.key === " " && el.matches("[data-tdone],[data-sub],[data-drag]")) {
+      if (e.key === " " && el.matches("[data-rt],[data-tdone],[data-sub],[data-drag]")) {
         e.preventDefault();
         el.click();
       }
@@ -3710,7 +4831,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       (el.querySelector<HTMLElement>(".tn") ?? el).click();
       return;
     }
-    if (el.matches("[data-tdone],[data-sub],[data-ok],[data-no],[data-undo],[data-mopen]") && !(el instanceof HTMLButtonElement)) {
+    if (el.matches("[data-rt],[data-tdone],[data-sub],[data-ok],[data-no],[data-undo],[data-mopen]") && !(el instanceof HTMLButtonElement)) {
       el.click();
       return;
     }
@@ -3919,7 +5040,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   /* chat sheet: pull the handle up to open, down to close; click toggles */
   let drag: { y: number; open: boolean } | null = null;
   function setChat(open: boolean): void {
-    if (side || (sideCapable && !sidePref && wideEnough())) return setSidePref(open && !side);
+    if (!focusedDay && (side || (sideCapable && !sidePref && wideEnough()))) return setSidePref(open && !side);
     chatOpen = open;
     const el = root.querySelector<HTMLElement>("#bhChat");
     el?.classList.toggle("open", open);
@@ -3934,6 +5055,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     panelW = Math.max(PANEL_MIN, Math.min(PANEL_MAX, Math.round(w), Math.max(PANEL_MIN, root.clientWidth - CONTENT_MIN)));
     root.style.setProperty("--panel-w", `${panelW}px`);
     if (keep) {
+      autoPanel = false;
       try {
         localStorage.setItem("bh-panel-w", String(panelW));
       } catch {
@@ -4027,50 +5149,206 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     drag = null;
   };
 
+  const rowSelector = ".dtg [data-evbox], .dta [data-ev], .tl .task[data-task], .fc [data-ev], .quad [data-ev]";
+  let sweep: { x:number; y:number; moved:boolean; box:HTMLElement } | null = null;
+  let ignoreSweepClick = false;
+  root.addEventListener("pointerdown", e => {
+    ignoreSweepClick = false;
+    if (!e.shiftKey || adapter.recordAction || e.button || !(e.target as Element).closest(".dtg,.tl")) return;
+    if ((e.target as Element).closest("input,button,.ck")) return;
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    const box = document.createElement("div");
+    box.className = "pick-box";
+    sweep = {x:e.clientX,y:e.clientY,moved:false,box};
+    root.append(box);
+  }, true);
+  function onSweep(e: PointerEvent) {
+    if (!sweep) return;
+    const {x,y,box} = sweep;
+    const w = Math.abs(e.clientX-x), h = Math.abs(e.clientY-y);
+    if (w + h < 6) return;
+    sweep.moved = true;
+    const left = Math.min(x,e.clientX), top = Math.min(y,e.clientY);
+    Object.assign(box.style,{left:left+"px",top:top+"px",width:w+"px",height:h+"px"});
+    selection.clear();
+    root.querySelectorAll<HTMLElement>(rowSelector).forEach(el => {
+      const r = el.getBoundingClientRect();
+      if (r.right > left && r.left < left+w && r.bottom > top && r.top < top+h && el.dataset.ev) selection.add(el.dataset.ev);
+    });
+    drawSelection();
+  }
+  function finishSweep() {
+    if (!sweep) return;
+    ignoreSweepClick = sweep.moved;
+    sweep.box.remove();
+    sweep = null;
+  }
+  window.addEventListener("pointermove",onSweep);
+  window.addEventListener("pointerup",finishSweep);
+  window.addEventListener("pointercancel",finishSweep);
+  window.addEventListener("blur",finishSweep);
+  root.addEventListener("click", e => {
+    if (adapter.recordAction) return;
+    const target = e.target as HTMLElement;
+    if (ignoreSweepClick) { ignoreSweepClick = false; e.stopImmediatePropagation(); return; }
+    const hit = target.closest<HTMLElement>(rowSelector);
+    if (!hit?.dataset.ev || target.closest("button:not(.chip),input,.ck")) return;
+    const id = hit.dataset.ev;
+    if (!e.shiftKey && !e.metaKey && !e.ctrlKey) {
+      selectionAnchor = id;
+      if (selection.size) clearSelection();
+      return;
+    }
+    if (!e.shiftKey && hit.matches(".tl .task") && !selection.size) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!collect([id]).length) return;
+    const ids = [...new Set([...root.querySelectorAll<HTMLElement>(rowSelector)].map(el=>el.dataset.ev!))];
+    const a = ids.indexOf(selectionAnchor), b = ids.indexOf(id);
+    if (e.shiftKey && a >= 0 && b >= 0) {
+      ids.slice(Math.min(a,b), Math.max(a,b)+1).forEach(key => selection.add(key));
+    } else if (selection.has(id)) selection.delete(id);
+    else selection.add(id);
+    selectionAnchor = id;
+    drawSelection();
+  },true);
   root.addEventListener("click", onClick);
   root.addEventListener("keydown", onKey);
-  root.addEventListener("change", (e) => void onChange(e));
-  // Double click on an entry's name: the title only, in place (Enter 저장 · Esc 그만).
-  root.addEventListener("dblclick", (e) => {
-    const t = (e.target as HTMLElement).closest<HTMLElement>("[data-ev]");
-    if (!t || t.closest("#bhDetail, #bhPop, .rc, .chatsheet") || (e.target as HTMLElement).closest("input, textarea, button, [role=checkbox]")) return;
-    const x = findEntry(s, t.dataset.ev!);
-    if (!x || x.gone) return;
+  root.addEventListener("wheel", e => {
+    const input = e.target as HTMLElement;
+    if (!input.matches(".ed-h") || document.activeElement !== input || !e.deltaY) return;
     e.preventDefault();
-    setDetail(null);
-    const label = t.querySelector<HTMLElement>(".t, .nm, .w1, .tn, .st, .c") ?? t;
-    const r = label.getBoundingClientRect();
-    const base = root.getBoundingClientRect();
-    const inp = document.createElement("input");
-    inp.className = "inlined";
-    inp.value = x.title;
-    inp.setAttribute("aria-label", "제목 고치기");
-    Object.assign(inp.style, { left: `${r.left - base.left - 2}px`, top: `${r.top - base.top - 2}px`, width: `${Math.max(160, r.width + 4)}px`, height: `${Math.max(22, r.height + 4)}px` });
-    root.appendChild(inp);
-    inp.focus();
-    inp.select();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: e.deltaY < 0 ? "ArrowUp" : "ArrowDown", shiftKey: true, bubbles: true }));
+  }, { passive: false });
+  root.addEventListener("change", (e) => void onChange(e));
+  // Real pointer double-clicks first send a single click. Keep the target in place
+  // when opening a folded panel or a paper week would rebuild the calendar.
+  let pendingOpen = 0;
+  let cancelTitle: (() => void) | null = null;
+  const titleTarget = (target: Element) => {
+    if (adapter.recordAction || target.closest("input, textarea, select, button:not(.chip,.off-hour,.school-event,.focus-item), [role=checkbox], .grip, .lk")) return null;
+    return target.closest<HTMLElement>("#bhMain [data-ev]");
+  };
+  function renameAt(row: HTMLElement): void {
+    const id = row.dataset.ev!;
+    const x = findEntry(s, id);
+    if (!x || x.gone || adapter.recordAction) return;
+    window.clearTimeout(pendingOpen);
+    cancelTitle?.();
+    hideTip();
+    clearGhost();
+    const original = x.title;
+    const anchor = row.querySelector<HTMLElement>(".tn,.nm,.w1,.cev,.t,.focus-title") ?? row;
+    const initial = anchor.getBoundingClientRect();
+    if (detailId) setDetail(null);
+    const editor = document.createElement("form");
+    editor.className = "title-edit";
+    editor.setAttribute("aria-label","제목 바로 수정");
+    editor.innerHTML = `<input class="inlined" aria-label="제목 고치기" maxlength="200" autocomplete="off" required>
+      <button type="submit" title="저장 (Enter)">저장</button><button type="button" title="취소 (Esc)">취소</button>
+      <span role="status">Enter 저장 · Esc 취소</span>`;
+    const input = editor.querySelector("input")!;
+    const note = editor.querySelector("span")!;
+    input.value = original;
+    root.append(editor);
+    function positionTitle() {
+      const base = root.getBoundingClientRect();
+      const ref = anchor.isConnected ? anchor : [...root.querySelectorAll<HTMLElement>("#bhMain [data-ev]")].find(n => n.dataset.ev === id);
+      const r = ref?.getBoundingClientRect() ?? initial;
+      const width = Math.min(Math.max(330, r.width+98), 480, base.width-16);
+      editor.style.width = `${width}px`;
+      editor.style.left = `${Math.max(8, Math.min(r.left-base.left-8,base.width-width-8))}px`;
+      editor.style.top = `${Math.max(8, Math.min(r.top-base.top-12,base.height-editor.offsetHeight-8))}px`;
+    }
+    positionTitle();
     let done = false;
-    const finish = (keep: boolean) => {
+    const finish = (keep: boolean, leave = false) => {
       if (done) return;
-      done = true;
-      const v = inp.value.trim();
-      inp.remove();
-      if (keep && v && v !== x.title) editEntry(x.id, "제목", (y) => void (y.title = v.slice(0, 200)));
-    };
-    inp.addEventListener("keydown", (k) => {
-      if (k.isComposing) return;
-      if (k.key === "Enter" || k.key === "Escape") {
-        k.preventDefault();
-        k.stopPropagation();
-        finish(k.key === "Enter");
+      const value = input.value.trim();
+      if (keep && !value && !leave) {
+        note.textContent = "제목을 입력하거나 Esc로 취소하세요.";
+        input.setAttribute("aria-invalid","true");
+        input.focus();
+        return;
       }
+      done = true;
+      cancelTitle = null;
+      root.removeEventListener("scroll", positionTitle, true);
+      window.removeEventListener("resize", positionTitle);
+      editor.remove();
+      if (!leave && row.isConnected) row.focus({ preventScroll:true });
+      if (!keep || !value || value === original) return;
+      const live = findEntry(s, id);
+      if (!live || live.gone || live.title !== original) return toast("다른 곳에서 바뀐 항목입니다. 다시 열어 확인하세요.");
+      highlight = id;
+      editEntry(id, "제목", y => { y.title = value.slice(0,200); });
+      toast("제목을 변경했어요", undefined, true);
+    };
+    cancelTitle = () => finish(false);
+    editor.noValidate = true;
+    editor.onsubmit = e => { e.preventDefault(); finish(true); };
+    editor.querySelector<HTMLButtonElement>('[type="button"]')!.onclick = () => finish(false);
+    editor.onkeydown = e => {
+      e.stopPropagation();
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape" || (e.key === "Enter" && e.target === input)) {
+        e.preventDefault();
+        finish(e.key === "Enter");
+      }
+    };
+    input.oninput = () => {
+      input.removeAttribute("aria-invalid");
+      note.textContent = "Enter 저장 · Esc 취소";
+    };
+    // On macOS a mouse click on a button need not move focus to the button.
+    editor.onmousedown = e => { if ((e.target as Element).closest("button")) e.preventDefault(); };
+    editor.addEventListener("focusout", e => {
+      if (e.relatedTarget && editor.contains(e.relatedTarget as Node)) return;
+      if (document.hasFocus()) finish(true, true);
     });
-    inp.addEventListener("blur", () => finish(false));
+    // WebKit doesn't focus a clicked button. Don't let blur save before Cancel runs.
+    editor.onmousedown = e => { if ((e.target as Element).closest("button")) e.preventDefault(); };
+    editor.onclick = e => e.stopPropagation();
+    root.addEventListener("scroll", positionTitle, true);
+    window.addEventListener("resize", positionTitle);
+    input.focus({ preventScroll:true });
+    input.select();
+  }
+  root.addEventListener("click", e => {
+    window.clearTimeout(pendingOpen);
+    if (e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || barJustDragged || e.detail < 1) return;
+    const row = titleTarget(e.target as Element);
+    if (!row) return;
+    const id = row.dataset.ev!;
+    if (e.detail === 2) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      renameAt(row);
+    } else if (e.detail === 1 && (focusedDay || !wideEnough() || (sideCapable && !sidePref) || (view === "week" && s.settings.theme === "doc"))
+        && row.matches(".dtg .ev,.dta .chip,.off-hour,.fc [data-ev],.tb.week [data-ev],.school-event,.focus-item")) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      pendingOpen = window.setTimeout(() => {
+        if (row.isConnected && !cancelTitle) openDetail(id, row.closest(".fc,.tb.week") ? undefined : row);
+      }, 240);
+    }
+  }, true);
+  root.addEventListener("dblclick", e => {
+    const row = titleTarget(e.target as Element);
+    if (!row || e.shiftKey || e.metaKey || e.ctrlKey) return;
+    e.preventDefault();
+    if (!cancelTitle) renameAt(row);
+  });
+  root.addEventListener("keydown", e => {
+    if (e.key !== "F2" || e.isComposing) return;
+    const row = titleTarget(e.target as Element);
+    if (row) { e.preventDefault(); renameAt(row); }
   });
   // Panel fields save when they lose focus (a date picked saves at once).
   root.addEventListener("focusout", (e) => {
     const el = e.target as HTMLInputElement;
-    if (el.matches?.("#bhDetail [data-df]") && el.dataset.df !== "rem" && el.dataset.df !== "tag") detailField(el);
+    if (el.matches?.("#bhDetail [data-df]") && el.dataset.df !== "tag" && el.dataset.discard !== "true") detailField(el);
   });
   root.addEventListener("input", (e) => {
     const el = e.target as HTMLInputElement;
@@ -4085,7 +5363,10 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       findSel = 0;
       renderFind();
       // Secret names and notes come from the Mac (refreshed at most once a minute).
-      void askIndex().then(() => findQ && renderFind());
+      const query = findQ;
+      void askIndex().then(() => {
+        if (findQ === query && el.getAttribute("aria-expanded") === "true") renderFind();
+      });
       return;
     }
     if (el.matches("[data-memoq]")) {
@@ -4108,7 +5389,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   root.addEventListener("toggle", (e) => {
     const d = e.target as HTMLDetailsElement;
     const key = d.dataset?.fold;
-    if (!key || d.open === openFolds.has(key)) return;
+    if (!d.isConnected || !key || d.open === openFolds.has(key)) return;
     if (d.open) openFolds.add(key);
     else openFolds.delete(key);
     render();
@@ -4130,33 +5411,127 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     const f = Math.max(0, Math.min(1, (x - r.left) / r.width));
     return S + row * 60 + Math.round((f * 60) / 5) * 5;
   };
-  const drawGhost = (grid: HTMLElement, a: number, b: number, label: string) => {
+  // The marker follows the same five-minute snap as the actual drop.
+  const cue = document.createElement("div");
+  cue.className = "slot-cue";
+  cue.setAttribute("aria-hidden", "true");
+  const showCue = (x: number, y: number, text: string) => {
+    if (!cue.isConnected) root.append(cue);
+    if (cue.textContent !== text) cue.textContent = text;
+    cue.style.left = `${Math.max(6, Math.min(x + 12, innerWidth - cue.offsetWidth - 6))}px`;
+    cue.style.top = `${y > cue.offsetHeight + 14 ? y - cue.offsetHeight - 12 : y + 18}px`;
+  };
+  const drawGhost = (grid: HTMLElement, a: number, b: number, hover = false) => {
     const ly = grid.querySelector<HTMLElement>(".dly")!;
+    const key = `${a}/${b}/${hover}`;
+    if (ly.dataset.preview === key) return;
+    ly.dataset.preview = key;
     const S = Number(grid.dataset.s);
     const E = Number(grid.dataset.e);
     const rows = (E - S) / 60;
     ly.querySelectorAll(".ghost").forEach((g) => g.remove());
-    ly.insertAdjacentHTML("beforeend", hourPieces(a, b, S, E).map((p) => `<div class="sg ghost" style="top:calc(${(p.row / rows) * 100}% + 2px);height:calc(${100 / rows}% - 4px);left:calc(${p.x0 * 100}% + 1px);width:calc(${(p.x1 - p.x0) * 100}% - 2px)">${p.first ? escapeHtml(label) : ""}</div>`).join(""));
+    ly.insertAdjacentHTML("beforeend", hourPieces(a, b, S, E).map((p) => `<div class="sg ghost${hover ? " ready" : ""}" aria-hidden="true" style="top:calc(${(p.row / rows) * 100}% + 2px);height:calc(${100 / rows}% - 4px);left:calc(${p.x0 * 100}% + 1px);width:calc(${(p.x1 - p.x0) * 100}% - 2px)"></div>`).join(""));
   };
-  const clearGhost = () => root.querySelectorAll(".dtg .ghost").forEach((g) => g.remove());
-  let dt: { mode: "move" | "end" | "new" | "task"; id?: string; sub?: number; x0: number; y0: number; off: number; a: number; b: number; day: string; moved: boolean; title?: string; label?: HTMLElement } | null = null;
+  const clearGhost = () => {
+    cue.remove();
+    root.querySelectorAll(".period-cell.picking").forEach(el=>el.classList.remove("picking"));
+    const ly = root.querySelector<HTMLElement>(".dly[data-preview]");
+    if (!ly) return;
+    delete ly.dataset.preview;
+    ly.querySelectorAll(".ghost").forEach((g) => g.remove());
+  };
+  function markSchool(a:number,b:number) {
+    root.querySelectorAll<HTMLElement>(".period-cell").forEach(cell=>
+      cell.classList.toggle("picking", Number(cell.dataset.from)<b && Number(cell.dataset.to)>a));
+  }
+  // A label selects entire periods. Starting in the grid selects inclusive five-minute cells.
+  function schoolRange(d: DayDrag, e: PointerEvent) {
+    const hit = document.elementFromPoint(e.clientX,e.clientY);
+    if (!hit?.closest(".school-table")) return null;
+    const line = hit.closest(".period-line");
+    const row = hit.closest<HTMLElement>(".school-row") ?? line?.querySelector<HTMLElement>(".school-row");
+    if (!row) return null;
+    let cell = hit.closest<HTMLElement>(".period-cell");
+    if (d.school !== "cells") cell = null;
+    else if (!cell && line) {
+      // Clamp to the closest five-minute slot in the row, including its trailing break.
+      const cells = Array.from(line.querySelectorAll<HTMLElement>(".period-cell"));
+      cell = cells.find(c => c.getBoundingClientRect().right > e.clientX) ?? cells.at(-1) ?? null;
+    }
+    const a = Number(cell ? cell.dataset.from : row.dataset.a);
+    const b = Number(cell ? cell.dataset.to : row.dataset.b);
+    return {day:d.day,a:Math.min(d.a,a),b:Math.max(d.b,b)};
+  }
+  const slotStart = (grid: HTMLElement, m: number) => Math.min(m, Number(grid.dataset.e) - 5);
+  const hoverSlot = (e: PointerEvent) => {
+    if (adapter.recordAction || dt || e.buttons || e.pointerType === "touch") return;
+    const target = e.target as HTMLElement;
+    const cell = target.closest<HTMLElement>(".period-cell");
+    if (cell) return showCue(e.clientX,e.clientY,`${cell.closest(".recess") ? "쉬는시간 · " : ""}${hm(Number(cell.dataset.from))}–${hm(Number(cell.dataset.to))}${cell.classList.contains("occupied") ? " · 일정 있음" : ""}`);
+    const grid = target.matches(".dly") && target.closest<HTMLElement>(".dtg");
+    if (!grid) return;
+    const m = gridAt(grid, e.clientX, e.clientY);
+    if (m === null) return clearGhost();
+    const a = slotStart(grid, m);
+    const b = a + s.settings.eventMinutes;
+    if (grid.querySelector(".dly")?.getAttribute("data-preview") === `${a}/${b}/true`) return;
+    drawGhost(grid, a, b, true);
+    const preview = grid.querySelector(".ghost.ready")!.getBoundingClientRect();
+    showCue(preview.left - 12, preview.top + 8, `${hm(a)} · 클릭 ${b - a}분 · 끌어서 시간 선택`);
+  };
+  // A long appointment wraps at each hour. Highlight every piece together.
+  function linkPieces(e: Event, on: boolean): void {
+    const piece = (e.target as Element).closest?.<HTMLElement>("[data-evbox]");
+    if (!piece || piece.matches(".f.l")) return;
+    piece.parentElement?.querySelectorAll<HTMLElement>("[data-evbox]").forEach(other => {
+      if (other.dataset.evbox === piece.dataset.evbox) other.classList.toggle("linked-piece", on);
+    });
+  }
+  for (const name of ["pointerover", "focusin"]) root.addEventListener(name, e => linkPieces(e, true));
+  for (const name of ["pointerout", "focusout"]) root.addEventListener(name, e => linkPieces(e, false));
+  root.addEventListener("pointermove", hoverSlot);
+  root.addEventListener("pointerout", (e) => {
+    if (!dt && cue.isConnected && (e.target as HTMLElement).matches(".dly,.period-cell")) clearGhost();
+  });
+  root.addEventListener("scroll", () => {
+    if (!dt && cue.isConnected) clearGhost();
+  }, true);
+  type DayDrag = { school?: "cells" | "rows"; mode: "move" | "end" | "new" | "task"; id?: string; sub?: number; x0: number; y0: number; off: number; a: number; b: number; day: string; moved: boolean };
+  let dt: DayDrag | null = null;
   root.addEventListener("pointerdown", (e) => {
     const t = e.target as HTMLElement;
-    if (e.button !== 0) return;
+    if (e.button !== 0 || e.shiftKey) return;
+    barJustDragged = false;
+    const booking = t.closest(".period-bookings");
+    const school = t.closest<HTMLElement>(".period-cell,[data-school-add]") ??
+      (booking && Array.from(booking.parentElement!.querySelectorAll<HTMLElement>(".period-cell")).find(cell => {
+        const rect = cell.getBoundingClientRect();
+        return rect.left <= e.clientX && e.clientX < rect.right;
+      }));
+    if (school && !adapter.recordAction) {
+      const row = school.closest<HTMLElement>(".school-row")!;
+      const cell = school.matches(".period-cell");
+      const a = Number(cell ? school.dataset.from : row.dataset.a);
+      const b = Number(cell ? school.dataset.to : row.dataset.b);
+      dt = {mode:"new",school:cell ? "cells" : "rows",day:ymd(cur),a,b,x0:e.clientX,y0:e.clientY,off:0,moved:false};
+      clearGhost();
+      markSchool(a,b);
+      return;
+    }
     // A small check of a to-do (11-02): dragged onto the day table, its own 작업 시간.
     const step = t.closest<HTMLElement>(".tl .step");
     const stepCk = step?.querySelector<HTMLElement>("[data-sub]");
     if (step && stepCk && !t.closest("button, .ck, input")) {
       const [tid, j] = stepCk.dataset.sub!.split(":");
       const x = findEntry(s, tid);
-      if (x?.kind === "task" && x.subs[Number(j)]) dt = { mode: "task", id: x.id, sub: Number(j), x0: e.clientX, y0: e.clientY, off: 0, a: 0, b: 0, day: ymd(cur), moved: false, title: x.subs[Number(j)].title };
+      if (x?.kind === "task" && x.subs[Number(j)]) dt = { mode: "task", id: x.id, sub: Number(j), x0: e.clientX, y0: e.clientY, off: 0, a: 0, b: 0, day: ymd(cur), moved: false };
       return;
     }
     // A to-do row (not its buttons) can be dragged onto the day table.
     const row = t.closest<HTMLElement>(".tl .task[data-task]");
     if (row && !t.closest("button, .ck, input, .star, .pg, .rem")) {
       const x = findEntry(s, row.dataset.task!);
-      if (x?.kind === "task") dt = { mode: "task", id: x.id, x0: e.clientX, y0: e.clientY, off: 0, a: 0, b: 0, day: ymd(cur), moved: false, title: x.title };
+      if (x?.kind === "task") dt = { mode: "task", id: x.id, x0: e.clientX, y0: e.clientY, off: 0, a: 0, b: 0, day: ymd(cur), moved: false };
       return;
     }
     const grid = t.closest<HTMLElement>(".dtg");
@@ -4169,93 +5544,195 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       const x = findEntry(s, box.dataset.evbox!);
       if (x?.kind !== "event" || !x.start) return;
       const a = mins(x.start);
-      dt = { mode: t.closest(".grip") ? "end" : "move", id: x.id, x0: e.clientX, y0: e.clientY, off: m - a, a, b: x.end ? mins(x.end) : a + (s.settings.eventMinutes || 60), day, moved: false, title: x.title };
+      dt = { mode: t.closest(".grip") ? "end" : "move", id: x.id, x0: e.clientX, y0: e.clientY, off: m - a, a, b: x.end ? mins(x.end) : a + (s.settings.eventMinutes || 60), day, moved: false };
       return;
     }
     if (t.closest("[data-dtc]")) {
-      dt = { mode: "new", x0: e.clientX, y0: e.clientY, off: 0, a: m, b: m + 30, day, moved: false };
+      const a = slotStart(grid, m);
+      dt = { mode: "new", x0: e.clientX, y0: e.clientY, off: 0, a, b: a + s.settings.eventMinutes, day, moved: false };
       e.preventDefault();
     }
   });
-  window.addEventListener("pointermove", (e) => {
+  const dragRange = (d: DayDrag, m: number): [number, number] => {
+    if (d.mode === "new") return m < d.a ? [m, d.a] : [d.a, Math.max(d.a + 5, m)];
+    if (d.mode === "task") return [m, m + 30];
+    if (d.mode === "end") return [d.a, Math.max(d.a + 5, m)];
+    const len = d.b - d.a;
+    const a = Math.max(0, Math.min(m - d.off, 1439 - len));
+    return [a, a + len];
+  };
+  function reorderTarget(row: HTMLElement, y: number) {
+    const r = row.getBoundingClientRect();
+    return y - r.top < r.height * .27 ? "above" : r.bottom - y < r.height * .27 ? "below" : "";
+  }
+  const clearDrop = () => root.querySelectorAll(".dctl .ar.drop, .tl .task:is(.merge-target,.above,.below)").forEach(w => w.classList.remove("drop", "merge-target","above","below"));
+  let edgeTimer: number | undefined;
+  let edgeDir = 0;
+  let scrollTimer: number | undefined;
+  function edgeFeedback(e?: PointerEvent) {
+    window.clearTimeout(scrollTimer);
+    const dir = e && dt?.mode === "move" ? e.clientX < 22 ? -1 : e.clientX > window.innerWidth - 22 ? 1 : 0 : 0;
+    if (dir !== edgeDir) {
+      window.clearTimeout(edgeTimer);
+      edgeDir = dir;
+      if (dir) edgeTimer = window.setTimeout(() => {
+        if (!dt || dt.mode !== "move") return;
+        cur = addDays(cur, dir);
+        holdingControl = false;
+        render();
+        showCue(dir < 0 ? 10 : innerWidth - 20, 100, `${theme().fd(ymd(cur))} · 하루표에 놓기`);
+      }, 650);
+    }
+    if (!e || !dt || dir) return;
+    const port = (e.target as Element)?.closest?.<HTMLElement>(".dtgw,.tl");
+    if (!port || port.scrollHeight <= port.clientHeight) return;
+    const r = port.getBoundingClientRect();
+    const step = e.clientY < r.top + 25 ? -12 : e.clientY > r.bottom - 25 ? 12 : 0;
+    if (step) scrollTimer = window.setTimeout(() => {
+      const old = port.scrollTop;
+      port.scrollTop += step;
+      if (dt && old !== port.scrollTop) onDayMove(e);
+    }, 32);
+  }
+  const stopDayDrag = () => {
+    edgeFeedback();
+    dt = null;
+    clearGhost();
+    clearDrop();
+    delete root.dataset.dayDrag;
+    root.querySelectorAll(".dtg .drag, .tl .dragging").forEach(x => x.classList.remove("drag", "dragging"));
+  };
+  function dragOverlap(d:DayDrag,a:number,b:number) {
+    const count = s.events.filter(item=>!item.gone && item.date===d.day && item.start && item.id!==d.id &&
+      mins(item.start)<b && (item.end ? mins(item.end) : mins(item.start)+s.settings.eventMinutes)>a).length;
+    return count ? ` · 일정 ${count}건 겹침` : "";
+  }
+  const onDayMove = (e: PointerEvent) => {
     if (!dt) return;
     if (!dt.moved && Math.hypot(e.clientX - dt.x0, e.clientY - dt.y0) < 5) return;
-    dt.moved = true;
-    hideTip();
+    if (!dt.moved) {
+      dt.moved = true;
+      root.dataset.dayDrag = dt.mode;
+      hideTip();
+      const cls = dt.mode === "task" ? "dragging" : "drag";
+      if (dt.id) root.querySelectorAll(`.dtg [data-evbox="${dt.id}"], .tl [data-task="${dt.id}"]`).forEach(x => x.classList.add(cls));
+    }
+    edgeFeedback(e);
+    clearDrop();
+    if (dt.school) {
+      const range = schoolRange(dt,e);
+      if (!range) {
+        clearGhost();
+        return showCue(e.clientX,e.clientY,"표 밖에서 놓으면 취소");
+      }
+      const {a,b} = range;
+      markSchool(a,b);
+      return showCue(e.clientX,e.clientY,`${hm(a)}–${hm(b)} · ${b-a}분${dragOverlap(dt,a,b)}`);
+    }
     const grid = root.querySelector<HTMLElement>(".dtg");
     const m = grid ? gridAt(grid, e.clientX, e.clientY) : null;
-    root.querySelectorAll(".dctl .ar.drop").forEach((w) => w.classList.remove("drop"));
-    const ar = (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.closest(".dctl .ar");
-    if (dt.mode === "task") {
-      if (!dt.label) {
-        root.insertAdjacentHTML("beforeend", `<div class="dragtask"></div>`);
-        dt.label = root.lastElementChild as HTMLElement;
-      }
-      dt.label.style.left = `${e.clientX + 14}px`;
-      dt.label.style.top = `${e.clientY + 12}px`;
-      if (grid && m !== null) {
-        dt.a = m;
-        drawGhost(grid, m, m + 30, `${hm(m)}–${hm(m + 30)}`);
-        dt.label.textContent = `${hm(m)}–${hm(m + 30)} · ${dt.title}`;
-      } else {
-        clearGhost();
-        dt.a = -1;
-        const onto = (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.closest<HTMLElement>(".tl .task[data-task]");
-        const other = onto && onto.dataset.task !== dt.id ? findEntry(s, onto.dataset.task!) : undefined;
-        dt.label.textContent = ar ? `${Number((ar as HTMLElement).dataset.nav) < 0 ? "전날" : "다음 날"}로 옮기기 · ${dt.title}` : other ? `놓으면 「${other.title}」와 묶기` : `하루표 칸에 놓으면 작업 시간 · ${dt.title}`;
-      }
-      ar?.classList.add("drop");
+    if (grid && m !== null) {
+      const [a, b] = dragRange(dt, dt.mode === "task" ? slotStart(grid, m) : m);
+      drawGhost(grid, a, b);
+      const action = { new: "새 일정", task: "작업 시간", move: e.altKey ? "복제" : "이동", end: "길이 조절" }[dt.mode];
+      showCue(e.clientX, e.clientY, `${action}   ${hm(a)}–${hm(b)} · ${b - a}분${dragOverlap(dt,a,b)}`);
       return;
     }
-    if (!grid || m === null) {
-      if (dt.mode === "move") ar?.classList.add("drop");
-      return;
-    }
-    if (dt.mode === "new") {
-      const [a, b] = m >= dt.a ? [dt.a, Math.max(dt.a + 5, m)] : [m, dt.a];
-      drawGhost(grid, a, b, `${hm(a)}–${hm(b)}`);
-      dt.b = m;
-      return;
-    }
-    const len = dt.b - dt.a;
-    const a = dt.mode === "move" ? Math.max(0, Math.min(m - dt.off, 24 * 60 - len)) : dt.a;
-    const b = dt.mode === "move" ? a + len : Math.max(dt.a + 5, m);
-    root.querySelectorAll<HTMLElement>(`.dtg [data-evbox="${dt.id}"]`).forEach((x) => x.classList.add("drag"));
-    drawGhost(grid, a, b, `${hm(a)}–${hm(b)} ${dt.title ?? ""}`);
-  });
-  window.addEventListener("pointerup", (e) => {
-    const d0 = dt;
-    dt = null;
-    if (!d0) return;
-    d0.label?.remove();
     clearGhost();
-    root.querySelectorAll(".dtg .drag").forEach((x) => x.classList.remove("drag"));
-    if (!d0.moved) return;
+    if (edgeDir) return showCue(e.clientX, e.clientY, edgeDir < 0 ? "잠시 유지하면 전날" : "잠시 유지하면 다음 날");
+    const target = document.elementFromPoint(e.clientX, e.clientY);
+    const schoolRow = target?.closest<HTMLElement>(".school-row");
+    if (dt.mode === "task" && schoolRow) {
+      const {a,b} = schoolRow.dataset;
+      return showCue(e.clientX,e.clientY,`작업 시간 ${hm(Number(a))}–${hm(Number(b))}`);
+    }
+    const ar = target?.closest<HTMLElement>(".dctl .ar");
+    const row = target?.closest<HTMLElement>(".tl .task[data-task]");
+    if (ar && (dt.mode === "move" || dt.mode === "task")) {
+      ar.classList.add("drop");
+      showCue(e.clientX, e.clientY, Number(ar.dataset.nav) < 0 ? "전날로 이동" : "다음 날로 이동");
+    } else if (row && dt.mode === "task" && dt.sub === undefined && row.dataset.task !== dt.id) {
+      const pos = reorderTarget(row, e.clientY);
+      row.classList.add(pos || "merge-target");
+      showCue(e.clientX, e.clientY, pos ? "같은 그룹에서 순서 변경" : "놓으면 할 일 묶기");
+    } else {
+      showCue(e.clientX, e.clientY, dt.mode === "task" ? "하루표에 놓아 작업 시간 지정" : "여기에 놓으면 취소");
+    }
+  };
+  const onDayUp = (e: PointerEvent) => {
+    const d0 = dt;
+    if (!d0) return;
+    stopDayDrag();
+    if (d0.school) {
+      if (!d0.moved) return; // native click, including keyboard activation
+      barJustDragged = true;
+      window.setTimeout(() => { barJustDragged = false; }, 0);
+      const range = schoolRange(d0,e);
+      if (range) newEventDialog(range);
+      return;
+    }
+    if (!d0.moved) {
+      if (d0.mode === "new" && !adapter.recordAction) newEventDialog(d0);
+      return;
+    }
     barJustDragged = true;
-    root.querySelectorAll(".dctl .ar.drop").forEach((w) => w.classList.remove("drop"));
-    const ar = (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.closest<HTMLElement>(".dctl .ar");
+    window.setTimeout(() => { barJustDragged = false; }, 0);
+    const ar = (e.target as HTMLElement)?.closest?.<HTMLElement>(".dctl .ar");
     const grid = root.querySelector<HTMLElement>(".dtg");
     const m = grid ? gridAt(grid, e.clientX, e.clientY) : null;
     if (d0.mode === "task") {
       if (ar) return moveTo(d0.id!, ymd(addDays(cur, Number(ar.dataset.nav))));
+      const schoolRow = document.elementFromPoint(e.clientX,e.clientY)?.closest<HTMLElement>(".school-row");
+      if (schoolRow) {
+        const a = Number(schoolRow.dataset.a);
+        return blockWork(d0.id!,ymd(cur),a,Number(schoolRow.dataset.b)-a,d0.sub,false,true);
+      }
       // Onto another to-do: 묶기 (that one first, as the default 대표).
       const onto = (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.closest<HTMLElement>(".tl .task[data-task]");
-      if (onto && onto.dataset.task !== d0.id && d0.sub === undefined) return openMerge([onto.dataset.task!, d0.id!]);
-      if (grid && m !== null) return blockWork(d0.id!, grid.dataset.dtg!, m, 30, d0.sub);
+      if (onto && onto.dataset.task !== d0.id && d0.sub === undefined) {
+        const pos = reorderTarget(onto, e.clientY);
+        if (!pos) return openMerge([onto.dataset.task!, d0.id!]);
+        const group = (t: Task) => t.noDue ? 2 : t.due > ymd(cur) ? 1 : 0;
+        const list = collect([...root.querySelectorAll<HTMLElement>(".tl [data-task]")].map(el => el.dataset.task!)).filter((x): x is Task => x.kind === "task");
+        const moving = list.find(t => t.id === d0.id), target = list.find(t => t.id === onto.dataset.task);
+        if (!moving || !target || group(moving) !== group(target)) return toast("같은 기한 그룹 안에서만 순서를 바꿀 수 있어요");
+        const rows = list.filter(t => t !== moving && group(t) === group(target));
+        rows.splice(rows.indexOf(target) + Number(pos === "below"), 0, moving);
+        return changeRows(rows,"순서 변경", (x,i) => { if (x.kind === "task") x.manualRank = i; });
+      }
+      if (grid && m !== null) return blockWork(d0.id!, grid.dataset.dtg!, slotStart(grid, m), 30, d0.sub);
       return;
     }
     if (ar && d0.mode === "move") return moveTo(d0.id!, ymd(addDays(parseDay(d0.day), Number(ar.dataset.nav))));
-    if (m === null) return render();
+    if (m === null) return;
+    const [a, b] = dragRange(d0, m);
     if (d0.mode === "new") {
-      const [a, b] = m >= d0.a ? [d0.a, Math.max(d0.a + 5, m)] : [m, d0.a];
-      return askNewEvent(d0.day, Math.max(0, a), Math.min(1439, b));
+      if (adapter.recordAction) return askNewEvent(d0.day, a, b);
+      return newEventDialog({ day: d0.day, a, b });
     }
-    const len = d0.b - d0.a;
-    const a = d0.mode === "move" ? Math.max(0, Math.min(m - d0.off, 24 * 60 - len)) : d0.a;
-    const b = Math.min(24 * 60 - 1, d0.mode === "move" ? a + len : Math.max(d0.a + 5, m));
-    if (a !== d0.a || b !== d0.b) retime(d0.id!, null, { start: hm(a), end: hm(b) });
-    else render();
-  });
+    if (d0.mode === "move" && e.altKey) {
+      const original = findEntry(s, d0.id!);
+      if (original?.kind === "event") return copyRows([original], ymd(cur), hm(a));
+    }
+    if (a !== d0.a || b !== d0.b || ymd(cur) !== d0.day) retime(d0.id!, ymd(cur), { start: hm(a), end: hm(b) });
+  };
+  const cancelDayDrag = () => {
+    if (dt?.school) barJustDragged = true;
+    if (dt || cue.isConnected) stopDayDrag();
+  };
+  const onDayEscape = (e: KeyboardEvent) => {
+    if (dt && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      stopDayDrag();
+      barJustDragged = true;
+    }
+  };
+  window.addEventListener("pointermove", onDayMove);
+  window.addEventListener("pointerup", onDayUp);
+  window.addEventListener("pointercancel", cancelDayDrag);
+  window.addEventListener("blur", cancelDayDrag);
+  window.addEventListener("keydown", onDayEscape, true);
   // To-dos (and the 우선순위 rows) are dragged with the browser's drag and drop.
   root.addEventListener("dragstart", (e) => {
     const t = (e.target as HTMLElement).closest<HTMLElement>("[data-task]");
@@ -4320,7 +5797,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       x.dueTime = x.dueTime ?? s.settings.offWork;
     }
     x.touched = true;
-    undoStack.push({ label: `「${x.title}」 우선순위`, run: () => {
+    record({ label: `「${x.title}」 우선순위`, run: () => {
       Object.assign(x, before);
       void act(() => undefined);
     } });
@@ -4358,7 +5835,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   };
   root.addEventListener("mouseover", (e) => {
     const el = (e.target as HTMLElement).closest<HTMLElement>("[data-ev]");
-    if (!el || barDrag || el.closest("#bhPop, .rc")) return el ? undefined : hideTip();
+    if (!el || dt || barDrag || el.closest("#bhPop, .rc")) return el ? undefined : hideTip();
     const id = el.dataset.ev!;
     if (id === tipFor) return;
     hideTip();
@@ -4368,8 +5845,12 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     tipTimer = window.setTimeout(() => {
       const tip = root.querySelector<HTMLElement>("#bhTip");
       const html = tipHTML(ctx(), id, theme().fd);
-      if (!tip || !html || tipFor !== id) return;
-      tip.innerHTML = html;
+      if (!tip || !html || tipFor !== id || !el.isConnected) return;
+      const rename = "더블클릭 또는 F2로 제목 수정";
+      const hint = el.matches("[data-evbox]") ? `${rename} · 끌어서 이동 · 오른쪽 끝으로 길이 조절` :
+        el.matches(".tl .task[data-task]") ? `${rename} · 하루표로 끌어 작업 시간 지정 · 다른 할 일과 묶기` :
+        !adapter.recordAction && el.matches(".school-event,.focus-item,.off-hour,.dta .chip,.fc [data-ev],.tb.week [data-ev]") ? rename : "";
+      tip.innerHTML = html + (hint ? `<div class="drag-hint">${hint}</div>` : "");
       tip.hidden = false;
       const base = root.getBoundingClientRect();
       const w = tip.offsetWidth;
@@ -4385,6 +5866,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   root.addEventListener("pointerdown", hideTip);
   root.addEventListener("focusin", (e) => {
     const el = e.target as HTMLInputElement;
+    if (el.id === "bhFind" && findQ.trim()) renderFind();
     if (el.matches?.("[data-desk-sc]")) {
       el.classList.add("rec");
       el.value = "키를 누르세요";
@@ -4405,8 +5887,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     takeShared(s, shared, adapter.localDrafts?.() ?? []);
     const now = clock();
     for (const a of pendingActions) applyAction(s, a, now);
-    void persist();
-    syncAlarms();
+    void persist().then(syncAlarms);
     render();
   });
   /**
@@ -4437,7 +5918,18 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   adapter.onPut?.((p) => void handlePut(p));
   adapter.onAlarmAnswer?.((a, action) => void answerNative(a, action));
   // A picture pasted into the input (⌘V) goes in like a dropped file.
+  root.addEventListener("copy", e => {
+    if ((e.target as Element).closest?.("input,textarea,[contenteditable=true]") || window.getSelection()?.toString() || !chosen().length || adapter.recordAction) return;
+    e.preventDefault();
+    copySelection();
+    e.clipboardData?.setData("text/plain",copied.map(x=>x.title).join("\n"));
+  });
   const onPaste = (e: ClipboardEvent) => {
+    if (copied.length && !(e.target as Element).closest?.("input,textarea,[contenteditable=true]") &&
+        e.clipboardData?.getData("text/plain") === copied.map(x=>x.title).join("\n")) {
+      e.preventDefault();
+      return pasteSelection();
+    }
     // Pasted words (a school notice): not the user's own, so its appointments stay 가승인.
     if ((e.target as HTMLElement).closest?.("#bhIn, #bhChatIn")) pastedText = e.clipboardData?.getData("text/plain") ?? "";
     // The Mac may hand the same picture twice in one paste (two kinds of the same file): it went in twice.
@@ -4455,6 +5947,92 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   };
   root.addEventListener("paste", onPaste);
   // Mac-standard keys: ⌘, 설정 · ⌘N 입력 · ⌘F 찾기 · ⌘Z 되돌리기 · ←/→ 날짜 · T 오늘 (by key code: works with 한글 input on).
+  let copied: Timed[] = [];
+  function copySelection(rows = chosen()) {
+    copied = structuredClone(rows);
+    toast(copied.length ? `${copied.length}개 복사 · 날짜를 골라 ⌘V` : "먼저 항목을 선택하세요");
+  }
+  function pasteSelection() {
+    if (!copied.length) return;
+    const first = parseDay(dayOf(copied[0]));
+    announceCopies(copied.map(x => {
+      const days = Math.round((parseDay(dayOf(x)).getTime() - first.getTime()) / 86400000);
+      return insertCopy(s,x,clock(),ymd(addDays(cur,days)));
+    }));
+  }
+  function preview(x = chosen()[0]) {
+    if (!x) return;
+    const box = sheet("빠른 미리보기",`<article>${tipHTML(ctx(),x.id,theme().fd)}</article><footer><button type="button">편집</button></footer>`);
+    box.querySelector<HTMLButtonElement>("footer button")!.onclick = () => { box.close(); compactAt = null; setDetail(x.id); };
+  }
+  function commands(help = false) {
+    // Opening the dialog transfers focus away from the selected calendar row.
+    const rows = chosen();
+    const needRow = rows.length ? "" : "항목 선택 필요";
+    const viewButton = (name: ViewName) => root.querySelector<HTMLButtonElement>(`[data-v="${name}"]`)?.click();
+    const items: [title:string, key:string, run:()=>void, aliases?:string, disabled?:string][] = [
+      ["일정 추가","N",() => newEventDialog(),"새 일정 일정 등록 일정 만들기"],
+      ["할 일 추가","",() => { openDay(ymd(cur)); root.querySelector<HTMLInputElement>(".task-entry input")?.focus(); },"새 할 일 할 일 등록"],
+      ["오늘로 이동","T",()=>openDay(ymd(clock()))],
+      ["달력에서 찾기","⌘F",()=>root.querySelector<HTMLInputElement>("#bhFind")?.focus(),"검색 일정 찾기"],
+      ["월간 보기","⌘1",()=>viewButton("month"),"월별"],
+      ["주간 보기","⌘2",()=>viewButton("week"),"주별"],
+      ["하루표","⌘3",()=>viewButton("day"),"일간 보기 일별"],
+      [focusedDay ? "집중 모드 종료" : "하루 집중 모드","",()=>dayFocus(!focusedDay),"지금 다음 일정 집중"],
+      ["기억","⌘4",()=>viewButton("memo"),"메모"],
+      ["우선순위","⌘5",()=>viewButton("pri")],
+      ["선택한 항목 미리보기","Space",()=>preview(rows[0]),"",needRow],
+      ["선택한 항목 편집","Enter",()=>setDetail(rows[0].id),"일정 수정 알림 수정",needRow],
+      ["복제","⌘D",()=>bulkAction("dup",rows),"복사본",needRow],
+      ["다음 주 복제","",()=>bulkAction("week",rows),"다음 주 복사",needRow],
+      ["복사","⌘C",()=>copySelection(rows),"",needRow],
+      ["선택 날짜에 붙여넣기","⌘V",pasteSelection,"",copied.length ? "" : "복사 필요"],
+      ["선택 항목 일괄 수정","",()=>bulkAction("edit",rows),"일괄 변경",needRow],
+      ["지우기","Delete",()=>bulkAction("del",rows),"삭제",needRow],
+      ["실행 취소","⌘Z",undo,"되돌리기",undoStack.length ? "" : "변경 없음"],
+      ["다시 실행","⇧⌘Z",redo,"",redoStack.length ? "" : "변경 없음"],
+      ["인쇄","⌘P",()=>root.querySelector<HTMLButtonElement>("[data-print]")?.click(),"출력"],
+      ["대화창 열기·접기","⌘L",()=>setChat(!chatOpen),"채팅"],
+      ["설정","⌘,",()=>root.querySelector<HTMLButtonElement>("[data-settings]")?.click(),"환경설정"],
+      ["단축키 안내","?",()=>commands(true),"도움말"]
+    ];
+    if (adapter.claude) items.push(["AI 설정 및 연결 확인","",openService,"Gemini Claude DeepSeek API 키 모델"]);
+    const box = sheet(help ? "단축키" : "명령 검색",`<input type="search" placeholder="명령 이름 입력" aria-label="명령 이름" autofocus><div class="command-list"></div>${help ? "<p>Shift 클릭으로 범위 선택 · Shift 드래그로 영역 선택 · Option 드래그로 일정 복제 · Esc 취소</p>" : ""}`);
+    const input = box.querySelector("input")!;
+    const list = box.querySelector<HTMLElement>(".command-list")!;
+    function draw() {
+      list.replaceChildren();
+      const normalize = (v:string) => v.normalize("NFC").replace(/\s+/g,"").toLowerCase();
+      const query = normalize(input.value);
+      for (const [title,key,run,aliases = "",disabled] of items) {
+        if (![title,key,aliases].some(value => normalize(value).includes(query))) continue;
+        const button = document.createElement("button");
+        button.disabled = !!disabled;
+        button.innerHTML = `${title}<kbd>${disabled && !help ? disabled : key}</kbd>`;
+        button.onclick = () => { box.close(); run(); };
+        list.append(button);
+      }
+      if (!list.children.length) list.textContent = "일치하는 명령이 없어요";
+    }
+    input.oninput = draw;
+    box.addEventListener("keydown",e => {
+      if (e.isComposing) return;
+      if (e.key === "Escape") { e.preventDefault(); box.close(); return; }
+      const buttons = [...list.querySelectorAll<HTMLButtonElement>("button:enabled")];
+      if (!buttons.length) return;
+      if (e.key === "Enter" && e.target === input) {
+        e.preventDefault();
+        buttons[0].click();
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const i = buttons.indexOf(e.target as HTMLButtonElement);
+        const next = e.key === "ArrowDown" ? i+1 : (i < 0 ? buttons.length : i)-1;
+        buttons[next % buttons.length]?.focus();
+      }
+    });
+    draw();
+  }
   const onGlobalKey = (e: KeyboardEvent) => {
     // Esc closes the 상세 창 even when the keyboard is not inside the app's box (opened from the month
     // calendar the focus stays on the page; 11-02 「무슨 키를 눌러도 안 닫힘」).
@@ -4462,7 +6040,11 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       e.preventDefault();
       return setDetail(null);
     }
-    if (alarmOn || e.isComposing || guideOpen) return;
+    if (alarmOn || e.isComposing || guideOpen || root.querySelector("dialog[open]")) return;
+    if (focusedDay && e.key === "Escape" && !settingsOpen && !root.contains(e.target as Node)) {
+      if (chatOpen) return setChat(false);
+      return dayFocus(false);
+    }
     const t = e.target as HTMLElement;
     const typing = !!t.closest?.("input, textarea, select, [contenteditable=true]");
     const cmd = e.metaKey || e.ctrlKey;
@@ -4470,14 +6052,31 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       e.preventDefault();
       fn();
     };
+    if (!adapter.recordAction && !settingsOpen) {
+      if (cmd && e.code === "KeyK") return go(() => commands());
+      if (e.key === "Escape" && (selection.size || mergeSel.size)) return go(() => bulkAction("clear"));
+      if (!typing && !e.altKey) {
+        if (cmd && e.code === "KeyD") return go(() => bulkAction("dup"));
+        if (cmd && e.code === "KeyC" && chosen().length && !window.getSelection()?.toString()) return go(copySelection);
+        if (cmd && e.code === "KeyV" && copied.length) return go(pasteSelection);
+        if (!cmd && e.code === "KeyN") return go(() => newEventDialog());
+        if (!cmd && (e.key === "?" || (e.shiftKey && e.code === "Slash"))) return go(() => commands(true));
+        if (!cmd && !t.closest?.("button,[role=checkbox],a") && chosen().length) {
+          if (e.code === "Space") return go(preview);
+          if (e.key === "Enter" && !e.defaultPrevented && !t.closest?.("[data-ev]")) return go(() => setDetail(chosen()[0].id));
+          if (e.key === "Delete" || e.key === "Backspace") return go(() => bulkAction("del"));
+        }
+      }
+    }
     if (cmd && e.code === "Comma") return go(() => root.querySelector<HTMLButtonElement>("[data-settings]")?.click());
+    if (cmd && e.shiftKey && e.code === "KeyN" && !adapter.recordAction) return go(newEventDialog);
     if (cmd && e.code === "KeyN") return go(() => root.querySelector<HTMLInputElement>("#bhIn")?.focus());
     if (cmd && e.code === "KeyF") return go(() => {
       const f = root.querySelector<HTMLInputElement>("#bhFind");
-      if (f && f.offsetParent) return void (f.focus(), f.select());
+      if (f && f.offsetParent) return void (f.focus(), f.select(), renderFind());
       return adapter.openQuick ? adapter.openQuick() : root.querySelector<HTMLInputElement>("#bhIn")?.focus();
     });
-    if (cmd && e.code === "KeyZ" && !e.shiftKey && !typing) return go(undo);
+    if (cmd && e.code === "KeyZ" && !typing) return go(e.shiftKey ? redo : undo);
     if (cmd && adapter.setZoom && (e.code === "Equal" || e.code === "Minus" || e.code === "NumpadAdd" || e.code === "NumpadSubtract")) return go(() => void changeSize(e.code === "Equal" || e.code === "NumpadAdd" ? 1 : -1));
     // ⌘1–5 as in the 보기 menu: 월 주 일 기억 우선순위.
     const views: Record<string, ViewName> = { Digit1: "month", Digit2: "week", Digit3: "day", Digit4: "memo", Digit5: "pri" };
@@ -4512,6 +6111,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   root.addEventListener("keydown", (e) => {
     const el = e.target as HTMLElement;
     if (el.id !== "bhFind" || e.isComposing) return;
+    if (e.key === "Enter" && el.getAttribute("aria-expanded") !== "true") return;
     if (e.key === "Escape") {
       e.preventDefault();
       closeFind(true);
@@ -4530,6 +6130,10 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   });
   // Mac menu bar (its key equivalents reach the page only through here).
   adapter.onMenu?.((id) => {
+    if (root.querySelector("dialog[open]")) {
+      if ((id === "undo" || id === "redo") && document.activeElement?.matches("input,textarea")) document.execCommand(id);
+      return;
+    }
     const click = (sel: string) => root.querySelector<HTMLElement>(sel)?.click();
     if (id === "settings") return click("[data-settings]");
     if (id === "new") return root.querySelector<HTMLInputElement>("#bhIn")?.focus();
@@ -4543,6 +6147,10 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       void loadCalendars();
       return renderGuide();
     }
+    if (id === "redo") {
+      if (document.activeElement?.matches("input, textarea")) return void document.execCommand("redo");
+      return redo();
+    }
     if (id === "undo") {
       // In a text box: the box's own undo. Otherwise: the last change on the calendar.
       const active = document.activeElement as HTMLElement | null;
@@ -4553,6 +6161,11 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
 
   let lastWidthCompact = false;
   const onResize = () => {
+    setMore(false);
+    if (autoPanel && !resizing) {
+      panelW = recommendedPanel();
+      root.style.setProperty("--panel-w", `${panelW}px`);
+    }
     if (sideOn() !== side) relayout();
     const compact = root.clientWidth < COMPACT;
     if (compact !== lastWidthCompact) {
@@ -4560,11 +6173,19 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       render();
     }
   };
+  window.addEventListener("online", showService);
+  window.addEventListener("offline", showService);
   window.addEventListener("resize", onResize);
   // The input is always open: a focused window puts the cursor there unless something else has it.
   const onFocus = () => {
     const active = document.activeElement;
-    if (alarmOn || chatOpen || (active && active !== document.body && root.contains(active))) return;
+    if (alarmOn) return;
+    const modal = root.querySelector<HTMLDialogElement>("dialog[open]");
+    if (modal) {
+      if (active === modal || active === document.body) modal.querySelector<HTMLInputElement>("[autofocus]")?.focus();
+      return;
+    }
+    if (chatOpen || (active && active !== document.body && root.contains(active))) return;
     root.querySelector<HTMLInputElement>("#bhIn")?.focus();
   };
   window.addEventListener("focus", onFocus);
@@ -4620,7 +6241,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     const m = n.getHours() * 60 + n.getMinutes();
     if (m !== lastNowMinute) {
       lastNowMinute = m;
-      if (!alarmOn && !document.querySelector(".subadd:focus") && view === "day") render();
+      if (!alarmOn && !dt && !root.querySelector(".subadd:focus, .newev, dialog.direct-event[open]") && view === "day") render();
       if (m % 30 === 0) syncAlarms();
       briefing();
     }
@@ -4652,6 +6273,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     setView(v, day) {
       view = v;
       if (day) cur = parseDay(day);
+      if (focusedDay) return dayFocus(false);
       render();
     },
     setTheme(t, mode) {
@@ -4667,6 +6289,18 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     },
     render,
     destroy() {
+      window.clearTimeout(savedTimer);
+      window.clearTimeout(pendingOpen);
+      cancelTitle?.();
+      queuedDraw = false;
+      edgeFeedback();
+      window.removeEventListener("pointermove",onSweep);
+      window.removeEventListener("pointerup",finishSweep);
+      window.removeEventListener("pointercancel",finishSweep);
+      window.removeEventListener("blur",finishSweep);
+      window.removeEventListener("pointerup", releaseControl);
+      window.removeEventListener("pointercancel", releaseControl);
+      window.removeEventListener("blur", releaseControl);
       timers.forEach((x) => window.clearInterval(x));
       fcHost.destroy();
       printRoot.remove();
@@ -4675,8 +6309,15 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       root.removeEventListener("keydown", onKey);
       root.removeEventListener("paste", onPaste);
       document.removeEventListener("keydown", onGlobalKey);
+      window.removeEventListener("pointermove", onDayMove);
+      window.removeEventListener("pointerup", onDayUp);
+      window.removeEventListener("pointercancel", cancelDayDrag);
+      window.removeEventListener("blur", cancelDayDrag);
+      window.removeEventListener("keydown", onDayEscape, true);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("online", showService);
+      window.removeEventListener("offline", showService);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("focus", onFocus);
       mainObserver?.disconnect();
@@ -4686,6 +6327,8 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
 
 /** 「claude-haiku-5-5」 → 「Claude Haiku 5.5」 (the id stays in the tooltip-free API config). */
 export function modelName(id: string): string {
+  if (id === "deepseek-flash") return "DeepSeek Flash";
+  if (id === "gemini-3.5-flash-lite") return "Gemini 3.5 Flash-Lite";
   const m = /^claude-([a-z]+)-(\d+)(?:-(\d+))?/.exec(id);
   return m ? `Claude ${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}` : id;
 }

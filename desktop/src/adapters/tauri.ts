@@ -41,7 +41,7 @@ export function tauriAdapter(): BlackholeAdapter {
     origin: "데스크톱",
     connection: {
       label: "로컬·미연결",
-      detail: "달력은 이 Mac의 앱 데이터 폴더에 저장하고 구글 캘린더에는 쓰지 않습니다. AI 다듬기는 Claude API(키를 넣은 경우)로 글·사진·PDF를 보내 정리합니다."
+      detail: "달력은 이 Mac의 앱 데이터 폴더에 저장하고 구글 캘린더에는 쓰지 않습니다. AI 다듬기는 설정에서 선택한 AI 서비스로 글·사진·PDF를 보내 정리합니다."
     },
     load: () => invoke("load_calendar_state"),
     // The desktop board reads the saved calendar again after each save.
@@ -124,9 +124,9 @@ export function tauriAdapter(): BlackholeAdapter {
     writeMemo: (text, via, tags) => invoke("memo_note", { text, via, tags: tags ?? [] }),
     tagMemos: (lines, existing) => invoke("memo_tags", { lines, existing }),
     claude: () => invoke<ClaudeStatus>("claude_status"),
-    setClaudeKey: (key) => invoke<ClaudeStatus>("claude_set_key", { key }),
-    clearClaudeKey: () => invoke<ClaudeStatus>("claude_clear_key"),
-    checkClaude: () => invoke<string>("claude_check"),
+    setClaudeKey: (key, provider) => invoke<ClaudeStatus>("claude_set_key", { key, provider }),
+    clearClaudeKey: (provider) => invoke<ClaudeStatus>("claude_clear_key", { provider }),
+    checkClaude: (provider) => invoke<string>("claude_check", { provider }),
     messenger: () => invoke<MessengerStatus>("messenger_status"),
     setMessenger: (enabled) => invoke<MessengerStatus>("messenger_set", { enabled }),
     publishShared: (shared) => invoke<string>("share_calendar", { shared }),

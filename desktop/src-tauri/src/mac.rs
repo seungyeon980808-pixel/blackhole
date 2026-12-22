@@ -928,7 +928,7 @@ pub fn build_app_menu(app: &AppHandle) -> tauri::Result<()> {
             ])?,
             &Submenu::with_items(app, "편집", true, &[
                 &item("m-undo", "실행 취소", Some("CmdOrCtrl+Z"))?,
-                &PredefinedMenuItem::redo(app, Some("실행 복귀"))?,
+                &item("m-redo", "다시 실행", Some("CmdOrCtrl+Shift+Z"))?,
                 &PredefinedMenuItem::separator(app)?,
                 &PredefinedMenuItem::cut(app, Some("오려두기"))?,
                 &PredefinedMenuItem::copy(app, Some("복사하기"))?,

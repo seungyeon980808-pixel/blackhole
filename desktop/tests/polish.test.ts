@@ -96,7 +96,9 @@ describe("자료 지키기", () => {
     const root = document.querySelector<HTMLElement>("#app")!;
     app = await mountBlackhole(root, { ...memoryAdapter(), save: async () => { throw new Error("No space left on device (os error 28)"); } }, { now: () => new Date("2026-11-01T10:00:00") });
     await app.submitText("내일 3시 치과");
-    expect(root.querySelector("#bhToast")!.textContent).toContain("디스크 공간이 부족함");
+    expect(root.querySelector("#bhUnsaved")!.textContent).toContain("디스크 공간이 부족함");
+    expect(root.querySelector<HTMLElement>("#bhUnsaved")!.hidden).toBe(false);
+    expect(root.querySelector("[data-retry-save]")).not.toBeNull();
   });
 });
 

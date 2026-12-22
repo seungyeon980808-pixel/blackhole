@@ -172,8 +172,8 @@ export const glass: ThemeView = {
   shell: (ctx) => `
     <header class="bar" data-tauri-drag-region><div class="barin" data-tauri-drag-region>
       <div class="cell l" data-tauri-drag-region><span class="tlsp" data-tauri-drag-region></span>
-        <span class="dctl" role="group" aria-label="날짜"><button class="ar" data-nav="-1" aria-label="이전" title="이전 (←)">‹</button><button class="dlab" id="bhTitle" data-datepick aria-haspopup="dialog" title="날짜 고르기 (T: 오늘)"></button><button class="ar" data-nav="1" aria-label="다음" title="다음 (→)">›</button></span><button class="nb ibn today" data-nav="0" aria-label="오늘로" title="오늘로 (T)">${ICON.today}</button>
-        <label class="find" title="찾기 (⌘F) · 내 기록에서만, 0원">${ICON.find}<input id="bhFind" type="search" placeholder="찾기 · 기억·할 일·일정" autocomplete="off" spellcheck="false" aria-label="찾기" aria-controls="bhFindRes"><kbd>⌘F</kbd></label>
+        <span class="dctl" role="group" aria-label="날짜"><button class="ar" data-nav="-1" aria-label="이전" title="이전 (←)">‹</button><button class="dlab" id="bhTitle" data-datepick aria-haspopup="dialog" title="날짜 고르기 (T: 오늘)"></button><button class="ar" data-nav="1" aria-label="다음" title="다음 (→)">›</button></span><button class="nb ibn today" data-nav="0" aria-label="오늘로" title="오늘로 (T)"><span class="return-today">오늘</span></button>
+        <label class="find" title="찾기 (⌘F) · 내 기록에서만, 0원">${ICON.find}<input id="bhFind" type="search" placeholder="찾기 · 기억·할 일·일정" autocomplete="off" spellcheck="false" aria-label="찾기" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="bhFindRes"><kbd>⌘F</kbd></label>
       </div>
       <div class="cell r" data-tauri-drag-region><span class="nowline" id="bhNowLine" aria-live="off"></span>
         <span class="conn" title="${esc(ctx.connection.detail)}" data-testid="connection">${esc(ctx.connection.label)}</span>
@@ -238,7 +238,7 @@ export const glass: ThemeView = {
     return `<div class="bub ai ${m.error ? "err" : ""}">${esc(m.text).replace(/\n/g, "<br>")}${chatCards(ctx, m, fd)}</div>`;
   },
   alarm: (a: Alarm) => `<div class="al-in" role="alertdialog" aria-labelledby="alTitle"><div class="al-kind">${a.kind === "event" ? "일정" : "할 일"} 알람 · ${a.at.slice(11)}</div><div class="al-ring">${ICON.logo}</div><div class="al-title" id="alTitle">${esc(a.title)}</div><div class="al-body">${esc(a.body)}</div><div class="al-btns"><div><button class="al-b" data-alarm="snooze" aria-label="10분 뒤">${ICON.snooze}</button><span>10분 뒤</span></div><div><button class="al-b ok" data-alarm="done" aria-label="${a.kind === "task" ? "완료" : "확인"}">${ICON.check}</button><span>${a.kind === "task" ? "완료" : "확인"}</span></div></div><div class="al-hint">누를 때까지 소리가 계속됩니다</div></div>`,
-  more: (n) => `+${n}`,
+  more: (n) => `+${n}개 더`,
   monthChip: (ctx, kind, x) => {
     if (kind === "event") {
       const e = x as unknown as CalEvent;

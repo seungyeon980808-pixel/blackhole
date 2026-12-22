@@ -9,7 +9,8 @@ use super::{
     runners::{ChatModel, KordocCli, OllamaChat, WhisperCli},
 };
 use super::{
-    claude::ClaudeChat,
+    claude::{AiSettings, ApiChat},
+    provider::Provider,
     pipeline::{analyze_with, source_type_for, Engines, Input},
     proposal::{EngineId, Proposal},
     speech::{MacSpeech, SpeechChain},
@@ -38,7 +39,7 @@ pub struct WorkerConfig {
     /// Larger model for documents and images only (`BLACKHOLE_DOCUMENT_MODEL` / `documentModel`).
     pub document_model: Option<String>,
     pub options: AnalyzeOptions,
-    /// "claude" (default) or "local" (whisper + Ollama, the 2026-10 setup).
+    /// "claude" (default), "deepseek", "gemini" or "local" (whisper + Ollama, the 2026-10 setup).
     pub analyzer: String,
     pub claude_model: String,
     pub claude_effort: String,
@@ -68,7 +69,7 @@ pub struct WorkerFileConfig {
     /// Part-of-day defaults, e.g. {"저녁": "19:00"} (see dates::DEFAULT_DAYPARTS).
     #[serde(default)]
     pub dayparts: std::collections::BTreeMap<String, String>,
-    /// "claude" (default) or "local".
+    /// "claude" (default), "deepseek", "gemini" or "local".
     #[serde(default)]
     pub analyzer: Option<String>,
     #[serde(default)]
@@ -136,7 +137,11 @@ impl WorkerConfig {
             image_ocr_hint: switch("BLACKHOLE_IMAGE_OCR_HINT").or(file.image_ocr_hint).unwrap_or(false),
             claude: false,
         };
-        let analyzer = var_or("BLACKHOLE_ANALYZER", file.analyzer.clone().unwrap_or_else(|| "claude".into()));
+        let saved = AiSettings::read()?.provider.map(Provider::id);
+        let analyzer = var_or("BLACKHOLE_ANALYZER", saved.or(file.analyzer.clone()).unwrap_or_else(|| "claude".into()));
+        if analyzer != "local" {
+            Provider::parse(&analyzer)?;
+        }
         let mut options = options;
         options.claude = analyzer != "local";
         if options.claude {
@@ -177,23 +182,28 @@ impl WorkerConfig {
         })
     }
 
-    pub fn uses_claude(&self) -> bool {
-        self.analyzer != "local"
+    pub fn api_chat(&self, effort: &str) -> Result<ApiChat, WorkerError> {
+        Ok(ApiChat::for_provider(Provider::parse(&self.analyzer)?, &self.claude_model, effort))
     }
 
     /// Analyze one input with the configured analyzer. `inbox`: the folder a file came from
     /// (phone transcripts of recordings live there).
     pub fn analyze(&self, input: &Input, engine: EngineId, reference: DateTime<FixedOffset>, inbox: Option<&Path>) -> Result<Proposal, WorkerError> {
         let kordoc = self.kordoc();
-        if self.uses_claude() {
-            let chat = ClaudeChat::new(&self.claude_model, &self.claude_effort);
+        if self.analyzer != "local" {
+            let chat = self.api_chat(&self.claude_effort)?;
             let speech = SpeechChain {
                 inbox: inbox.map(Path::to_path_buf),
                 mac: Some(MacSpeech),
                 local: if self.whisper_fallback { Some(Box::new(self.whisper())) } else { None },
             };
             let engines = Engines { transcriber: &speech, reader: &kordoc, text_model: &chat, direct_model: &chat };
-            return analyze_with(input, engine, reference, &engines, &self.options);
+            let mut options = self.options.clone();
+            // DeepSeek accepts images but PDF files require a local text pass.
+            if self.analyzer == "deepseek" && matches!(input, Input::File(p) if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))) {
+                options.claude = false;
+            }
+            return analyze_with(input, engine, reference, &engines, &options);
         }
         let source = match input {
             Input::File(path) => source_type_for(path)?.0,

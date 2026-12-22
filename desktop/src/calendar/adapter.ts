@@ -156,11 +156,11 @@ export interface BlackholeAdapter {
   /** Open an Obsidian note under Drive 「블랙홀/노트/」. */
   openNote?(path: string): Promise<void>;
 
-  /** Mac: the Claude API analyzer (key in the macOS keychain; the page never sees it). */
+  /** Mac: the selected AI service (key in the macOS keychain; the page never sees it). */
   claude?(): Promise<ClaudeStatus>;
-  setClaudeKey?(key: string): Promise<ClaudeStatus>;
-  clearClaudeKey?(): Promise<ClaudeStatus>;
-  checkClaude?(): Promise<string>;
+  setClaudeKey?(key: string, provider: AiProvider): Promise<ClaudeStatus>;
+  clearClaudeKey?(provider: AiProvider): Promise<ClaudeStatus>;
+  checkClaude?(provider: AiProvider): Promise<string>;
 
   /** Mac (stage 5): Discord·Slack input into the inbox (tokens live in a file outside the repo). */
   messenger?(): Promise<MessengerStatus>;
@@ -216,7 +216,9 @@ export interface GoogleCalendars {
   calendars: { id: string; name: string }[];
 }
 
+export type AiProvider = "claude" | "deepseek" | "gemini";
 export interface ClaudeStatus {
+  savedProviders?: AiProvider[];
   analyzer: string;
   model: string;
   hasKey: boolean;

@@ -61,8 +61,8 @@ function whenHTML(ctx: Ctx, x: Entry & { kind: "event" | "task" }, month: string
   const opts: [string, string][] = [...st.periods.map((p, i): [string, string] => [p, `${i + 1}교시 ${p.slice(0, 5)}`]), [st.lunch, "점심"], [st.offWork, "퇴근 전"]];
   const sel = `<select class="dper" data-dtimesel aria-label="교시"><option value="">교시 ▾</option>${opts.map(([v, t]) => `<option value="${v}">${t}</option>`).join("")}</select>`;
   const timeIn = x.kind === "event"
-    ? `<input class="ed-h" data-df="time" value="${x.start ? `${x.start}${x.end ? "~" + x.end : ""}` : ""}" placeholder="1320~1405 · 비우면 종일" title="1620, 16:20~17:30처럼 · ↑↓ 10분" autocomplete="off" spellcheck="false">`
-    : `<input class="ed-h" data-df="time" value="${x.dueTime ?? ""}" placeholder="1620 · 비우면 시각 없음" title="1620처럼 · ↑↓ 10분" autocomplete="off" spellcheck="false">`;
+    ? `<input class="ed-h" data-df="time" value="${x.start ? `${x.start}${x.end ? "~" + x.end : ""}` : ""}" placeholder="1320~1405 · 비우면 종일" title="1620, 16:20~17:30처럼 · ↑↓ 10분 · Shift 5분" autocomplete="off" spellcheck="false">`
+    : `<input class="ed-h" data-df="time" value="${x.dueTime ?? ""}" placeholder="1620 · 비우면 시각 없음" title="1620처럼 · ↑↓ 10분 · Shift 5분" autocomplete="off" spellcheck="false">`;
   const lens = x.kind === "event" && x.start ? [[30, "30분"], [60, "1시간"], [120, "2시간"]].map(([n, t]) => chip(`data-dlen="${n}"`, String(t), !!x.end && mins(x.end) - mins(x.start!) === n)).join("") : "";
   const lenRow = `<span class="dl2"></span><span class="prow">${lens}${chip("data-dnotime", x.kind === "event" ? "종일" : "시각 없음", !time).replace('class="pk', 'class="pk ghost')}</span>`;
   // The line on top: what and when first (「11/8(일) 07:30–16:30 · D-6 · 9시간」).
@@ -78,6 +78,7 @@ function whenHTML(ctx: Ctx, x: Entry & { kind: "event" | "task" }, month: string
     <div class="prow">${quickRow}</div>
     ${cal}
     <div class="dgrid"><span class="dl2">${x.kind === "event" ? "시각" : "마감"}</span><span class="drow">${timeIn}${sel}</span>${lenRow}<span class="dl2">알림</span>${alarm}</div>
+    <div class="fast-rem">${!day ? "알림을 추가하려면 마감 날짜를 정하세요" : !time ? "알림 시각을 직접 입력하세요. 예를 들어 12:10" : [5,10,30,60].map(n => `<button type="button" class="pk" data-fast-rem="${n}">${n}분 전</button>`).join("")}</div>
   </div>`;
 }
 const mins = (hm: string) => +hm.slice(0, 2) * 60 + +hm.slice(3, 5);
@@ -97,7 +98,7 @@ export function detailHTML(ctx: Ctx, id: string, fd: (k: string) => string, mont
   if (x.suggest?.length) rows.push(`<div class="doffer">${aiOffer(x, fd)}</div>`);
   if (x.kind === "event" || x.kind === "task") {
     const day = x.kind === "event" ? x.date : x.due;
-    const alarm = `<span class="drem">${x.reminders.map((r, i) => `<span class="dchip">${esc(remLabel(r, day))}<button type="button" data-drem="${i}" title="이 알림 지우기" aria-label="알림 지우기">×</button></span>`).join("")}<input data-df="rem" placeholder="+ 15:30 · 30분 전 · 하루 전" autocomplete="off" spellcheck="false" aria-label="알림 더하기"></span>`;
+    const alarm = `<span class="drem">${x.reminders.map((r, i) => `<span class="dchip">${esc(remLabel(r, day))}<button type="button" data-drem="${i}" title="이 알림 지우기" aria-label="알림 지우기">×</button></span>`).join("")}<input data-df="rem" placeholder="${(x.kind === "event" ? x.start : x.dueTime) ? "+ 15:30 · 30분 전 · 하루 전" : "+ 알림 시각"}" autocomplete="off" spellcheck="false" aria-label="알림 더하기"></span>`;
     const t = today ?? day;
     rows.push(whenHTML(ctx, x, month ?? (x.kind === "task" && x.noDue ? t : day).slice(0, 7), t, fd, !!ctx.open?.has("dcal"), alarm));
   } else if (x.kind === "period") {
@@ -139,5 +140,5 @@ export function detailHTML(ctx: Ctx, id: string, fd: (k: string) => string, mont
   // Over the chat panel, closing it brings the chat back (11-02 사용자: 「어떻게 해야 다시 대화창으로」).
   return `<div class="dph">${kind}${x.draft ? '<span class="dr">초안</span>' : ""}<span class="dhint">✓ 자동 저장 · ⌘Z</span><button type="button" class="ib" data-dclose title="닫기 (Esc)" aria-label="닫기">${ICON.x}</button></div>
     <div class="dbody">${rows.join("")}</div>
-    <div class="dacts">${acts.join("")}<button type="button" class="dclose2" data-dclose title="닫기 (Esc)">${side ? "← 대화로" : "닫기"}</button></div>`;
+    <div class="dacts"><button type="button" data-expand-detail>상세 편집</button>${acts.join("")}<button type="button" class="dclose2" data-dclose title="닫기 (Esc)">${side ? "← 대화로" : "닫기"}</button></div>`;
 }

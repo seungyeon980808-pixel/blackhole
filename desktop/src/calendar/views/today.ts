@@ -148,6 +148,7 @@ export function orderedTasks(s: CalendarState, today: string, now: Date): { toda
   const later = open.filter((x) => !x.noDue && !isToday(x)).sort((a, b) => (a.due + (a.dueTime ?? "99")).localeCompare(b.due + (b.dueTime ?? "99")) || (b.star ?? 0) - (a.star ?? 0));
   // 「날짜 없음」: no deadline was given — never today, never urgent, off the day table.
   const undated = open.filter((x) => x.noDue).sort((a, b) => (b.star ?? 0) - (a.star ?? 0) || a.createdAt.localeCompare(b.createdAt));
+  for (const rows of [t, later, undated]) rows.sort((a,b) => (a.manualRank ?? Infinity) - (b.manualRank ?? Infinity));
   const num = new Map<string, number>();
   [...t, ...later, ...undated].forEach((x, i) => num.set(x.id, i + 1));
   const done = live.filter((x) => x.done && x.due === today);
@@ -242,7 +243,100 @@ export function upcoming(s: CalendarState, today: string, fd: (k: string) => str
 
 /* ---------- view ---------- */
 
+type SchoolSlot = { label: string; a: number; b: number; lesson?: boolean };
+
+export function schoolSlots(st: CalendarState["settings"]): SchoolSlot[] {
+  const slot = (label: string, value: string) => {
+    if (!/^(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) return null;
+    const [a,b] = value.split("-").map(mins);
+    return a < b ? { label, a, b } : null;
+  };
+  const rows: SchoolSlot[] = [];
+  const lunch = slot("점심시간", st.lunch);
+  const assembly = slot("조회", st.assembly);
+  for (const [i,value] of st.periods.entries()) {
+    const lesson = slot(`${i+1}교시`, value);
+    if (!lesson) return [];
+    if (!i && assembly && assembly.b <= lesson.a) rows.push(assembly);
+    const prev = rows.at(-1);
+    if (prev && prev.b > lesson.a) return [];
+    if (prev && prev.b < lesson.a) {
+      let a = prev.b;
+      if (lunch && lunch.a >= a && lunch.b <= lesson.a) {
+        if (a < lunch.a) rows.push({label:"쉬는시간",a,b:lunch.a});
+        rows.push(lunch);
+        a = lunch.b;
+      }
+      if (a < lesson.a) rows.push({label:"쉬는시간",a,b:lesson.a});
+    }
+    rows.push({...lesson, lesson:true});
+  }
+  return rows;
+}
+
+function schoolTable(ctx: Ctx, k: string, events: CalEvent[]): string {
+  const rows = schoolSlots(ctx.s.settings);
+  const settings = '<button data-school-settings>학교 시간 설정</button>';
+  if (!rows.length) return `<div class="school-table">교시의 시작·종료 시간과 겹치는 구간을 확인하세요. ${settings}</div>`;
+  const off = mins(ctx.s.settings.offWork);
+  const lastBell = rows.at(-1)!.b;
+  if (lastBell < off) rows.push({label:"방과 후",a:lastBell,b:off});
+  const now = k === ctx.today ? ctx.nowM : -1;
+  const start = (e: CalEvent) => mins(e.start!);
+  const end = (e: CalEvent) => e.end ? mins(e.end) : start(e)+ctx.s.settings.eventMinutes;
+  const event = (e: CalEvent, from = 0) => `<button class="school-event" style="--offset:${from ? Math.max(0,100*(start(e)-from)/scale) : 0}%" data-ev="${esc(e.id)}">${start(e)<from ? "<small>↳ 계속 · </small>" : ""}${esc(e.title)} <small>${e.provisional ? "미확정 · " : ""}${esc(e.start!)}${e.end ? "–"+esc(e.end) : ""}</small></button>`;
+  const outside = (label: string, list: CalEvent[]) => list.length ? `<div class="school-out">${label}${list.map(e=>event(e)).join("")}</div>` : "";
+  // Share one scale. Short breaks use the cells immediately after each lesson.
+  const lines: SchoolSlot[][] = [];
+  for (const row of rows) {
+    const prev = lines.at(-1);
+    if (row.label === "쉬는시간" && prev?.[0].lesson && row.b-prev[0].a <= 60) prev.push(row);
+    else lines.push([row]);
+  }
+  const scale = Math.max(60,...lines.map(line=>Math.ceil((line.at(-1)!.b-line[0].a)/5)*5));
+  const ticks = Array.from({length:Math.floor(scale/15)+1},(_,i)=>
+    `<span style="left:${1500*i/scale}%">${i ? i*15+"분" : "시작"}</span>`).join("");
+  const active = rows.find(r=>r.a<=now && now<r.b);
+  const section = ({a,b,label,lesson}:SchoolSlot, offset:number) => {
+      const live = a<=now && now<b;
+      const range = `${hhmm(a)}–${hhmm(b)}`;
+      const items = events.filter(e=>start(e)<b && end(e)>a);
+      const cells = Array.from({length:Math.ceil((b-a)/5)}, (_,i)=>{
+        const m = a+i*5;
+        const to = Math.min(m+5,b);
+        const busy = items.some(e=>start(e)<to && end(e)>m);
+        return `<button type="button" class="period-cell${busy ? " occupied" : ""}" data-from="${m}" data-to="${to}" style="width:${100*(to-m)/(b-a)}%"
+          aria-label="${label} ${hhmm(m)}–${hhmm(to)} 일정 추가" tabindex="${i ? -1 : 0}"
+          ${m<=now && now<to ? 'aria-current="time"' : ""}></button>`;
+      }).join("");
+      return `<div class="school-row ${lesson ? "lesson" : "pause"}${offset ? " recess" : ""}" style="--start:${100*offset/scale}%;--span:${100*(b-a)/scale}%" data-a="${a}" data-b="${b}" ${live ? 'aria-current="time"' : ""}>
+        <button data-school-add aria-label="${label} ${range} 일정 추가" title="${range} · 클릭 또는 여러 교시를 끌어 선택">
+          <b>${label}</b><span>${range}</span>
+        </button><div class="period-track" role="group" aria-label="${label} 5분 단위">${cells}</div>
+      </div>`;
+  };
+  return `<div class="dtgw school-table">
+    <div class="period-head">
+      ${active ? `<strong>지금 ${active.label} · ${active.b-now}분 남음</strong>` : ""}
+      <span>쉬는시간</span><small>퇴근 ${hhmm(off)}</small>
+    </div>
+    <div class="period-scale" aria-hidden="true">${ticks}</div>
+    ${outside("조회·수업 전",events.filter(e=>end(e)<=rows[0].a))}
+    ${lines.map(line=>{
+      const a = line[0].a, b = line.at(-1)!.b;
+      const items = events.filter(e=>start(e)<b && end(e)>a);
+      return `<div class="period-line" style="--used:${100*(b-a)/scale}%;--step:${500/scale}%">
+        ${line.map(slot=>section(slot,slot.a-a)).join("")}
+        ${items.length ? `<div class="period-bookings">${items.map(e=>event(e,a)).join("")}</div>` : ""}
+      </div>`;
+    }).join("")}
+    ${outside("퇴근 후",events.filter(e=>start(e)>=rows.at(-1)!.b))}
+  </div>`;
+}
+
 export interface TodayOpts {
+  school?: boolean;
+  usedGrid?: boolean;
   /** "work" 08–17 (fills the table) · "all" 00–24 */
   range: "work" | "all";
   /** to-do filter chip */
@@ -276,6 +370,11 @@ const hhmm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${St
  * fill (no edge stripe), 작업 시간 (a to-do dragged here) a mint fill with its number and 「남은 시간」.
  * Deadlines are not drawn here — they are the 「남은 시간」 word on the to-do and on its 작업 상자.
  */
+function choices(key:string, name:string, value:string, items:string):string {
+  return `<button type="button" class="quiet-choice" data-choices="${key}" aria-label="${name} · ${value}" aria-expanded="false" aria-controls="${key}">${value}</button>
+    <div class="quiet-options" popover="auto" id="${key}" role="group" aria-label="${name}">${items}</div>`;
+}
+
 export function dayTable(ctx: Ctx, k: string, o: TodayOpts, num: Map<string, number>, fd: (k: string) => string): string {
   const st = ctx.s.settings;
   // 11-02 사용자: 「07–18」(집에 도착할 때까지) · 「07–21」(야근하는 날).
@@ -285,14 +384,18 @@ export function dayTable(ctx: Ctx, k: string, o: TodayOpts, num: Map<string, num
   const allDay = evs.filter((e) => !e.start);
   const timed = evs.filter((e) => e.start);
   const nowM = k === ctx.today ? ctx.nowM : -1;
+  const nextAt = timed.map(e => mins(e.start!)).filter(m => nowM >= 0 && m > nowM).sort((a,b) => a-b)[0];
+  const outside = timed.filter(e => mins(e.start!) >= E || (e.end ? mins(e.end) : mins(e.start!)+st.eventMinutes) <= S);
+  const school = !!(ctx.canEdit && o.school);
+  const outsideList = school ? "" : outside.map(e => `<button class="off-hour" data-ev="${e.id}" title="${esc(e.title)}">${e.start} ${esc(e.title)}</button>`).join("");
   // A piece of time as boxes, one per hour row (lane: which of `lanes` stacked rows it takes).
   const piece = (a: number, b: number, cls: string, attrs: (p: ReturnType<typeof hourPieces>[number]) => string, inner: (p: ReturnType<typeof hourPieces>[number]) => string, lane = 0, lanes = 1) =>
     hourPieces(a, b, S, E).map((p) => `<div class="sg ${cls}${p.first ? " f" : ""}${p.last ? " l" : ""}" ${attrs(p)} style="top:calc(${((p.row + lane / lanes) / rows) * 100}% + 2px);height:calc(${100 / rows / lanes}% - 4px);left:calc(${p.x0 * 100}% + 1px);width:calc(${(p.x1 - p.x0) * 100}% - 2px)">${inner(p)}</div>`).join("");
   let h = "";
   const wd = parseDay(k).getDay();
-  const school = wd >= 1 && wd <= 5;
+  const weekday = wd >= 1 && wd <= 5;
   // 고정 칸 (11-02 사용자: 「너무 연해서 뭘 하겠다는 건지 모르겠다」): 출근길 · 점심 · 퇴근길 on school days, named.
-  const fixed: [string, string][] = school ? [["출근", st.commuteIn ?? "07:00-08:20"], ["점심", st.lunch], ["퇴근", st.commuteOut ?? "16:40-18:00"]] : [];
+  const fixed: [string, string][] = weekday ? [["출근", st.commuteIn ?? "07:00-08:20"], ["점심", st.lunch], ["퇴근", st.commuteOut ?? `${st.offWork}-18:00`]] : [];
   // Appointments, 작업 시간 and 루틴 share rows: what overlaps takes a lane of its own (stacked in the row).
   type Item = { a: number; b: number; html: (lane: number, lanes: number) => string };
   const items: Item[] = [];
@@ -307,9 +410,12 @@ export function dayTable(ctx: Ctx, k: string, o: TodayOpts, num: Map<string, num
     const sub = task && e.workSub !== undefined ? task.subs[e.workSub] : undefined;
     const wdone = task ? (sub ? sub.done : task.done) : false;
     const wck = task ? `<span class="ck wck ${wdone ? "on" : ""}" ${sub ? `data-sub="${task.id}:${e.workSub}"` : `data-tdone="${task.id}"`} role="checkbox" aria-checked="${wdone}" tabindex="0" title="${wdone ? "안 한 것으로" : "했음"}"></span>` : "";
-    const cls = `ev ${e.workFor ? "work" : `k-${e.area}`} ${wdone ? "dn" : ""} ${e.provisional ? "prov" : ""} ${nowM >= 0 && b <= nowM ? "past" : ""} ${e.end ? "" : "noend"}`;
-    items.push({ a, b, html: (lane, lanes) => piece(a, b, cls, () => `data-ev="${e.id}" data-evbox="${e.id}" tabindex="0" aria-label="${esc(e.title)} 열기" title="${esc(`${e.start}${e.end ? "–" + e.end : ""} ${e.title}`)}"`, (p) =>
-      `${p.first ? `${wck}${e.links?.length || task?.links?.length ? `<button type="button" class="lk" data-links="${e.links?.length ? e.id : task!.id}" title="링크·파일 열기" aria-label="링크·파일 열기">${ICON.link}</button>` : ""}${n ? `<span class="no">${n}</span>` : ""}${e.periodSaid && !e.title.includes(e.periodSaid) ? `<span class="pd">${e.periodSaid}</span>` : ""}<span class="t">${esc(e.title)}</span>${e.provisional ? '<span class="ga">가</span>' : ""}${!e.end ? '<span class="r">끝 미정</span>' : ""}${rem}` : ""}${p.last ? '<i class="grip" title="끌어 늘이기"></i>' : ""}`, lane, lanes) });
+    const state = a <= nowM && b > nowM ? "in-progress" : a === nextAt ? "next-up" : "";
+    const remain = state === "in-progress" ? b-nowM : state === "next-up" ? a-nowM : 0;
+    const badge = state && remain <= 120 && b-a >= 25 ? `<span class="ev-count">${remain}분 ${state === "in-progress" ? "남음" : "후"}</span>` : "";
+    const cls = `ev ${state} ${e.workFor ? "work" : `k-${e.area}`} ${wdone ? "dn" : ""} ${e.provisional ? "prov" : ""} ${nowM >= 0 && b <= nowM ? "past" : ""} ${e.end ? "" : "noend"}`;
+    items.push({ a, b, html: (lane, lanes) => piece(a, b, cls, (p) => `data-ev="${e.id}" data-evbox="${e.id}" tabindex="${p.first || (a < S && p.row === 0) ? 0 : -1}" aria-label="${esc(e.title)} ${e.start}${e.end ? "–" + e.end : ""} 열기" title="${esc(`${e.start}${e.end ? "–" + e.end : ""} ${e.title}`)}"`, (p) =>
+      `${p.first ? `${wck}${e.links?.length || task?.links?.length ? `<button type="button" class="lk" data-links="${e.links?.length ? e.id : task!.id}" title="링크·파일 열기" aria-label="링크·파일 열기">${ICON.link}</button>` : ""}${n ? `<span class="no">${n}</span>` : ""}${e.periodSaid && !e.title.includes(e.periodSaid) ? `<span class="pd">${e.periodSaid}</span>` : ""}<span class="t">${esc(e.title)}</span>${badge}${e.provisional ? '<span class="ga">가</span>' : ""}${!e.end ? '<span class="r">끝 미정</span>' : ""}${rem}` : `<span class="t continued" aria-hidden="true"><span>계속</span> ${esc(e.title)}</span>`}${p.last ? '<i class="grip" title="끌어 늘이기"></i>' : ""}`, lane, lanes) });
   }
   // 고정 칸 share the rows too: an appointment at lunch takes half the row, no words on top of each other.
   for (const [name, span] of fixed) {
@@ -321,7 +427,7 @@ export function dayTable(ctx: Ctx, k: string, o: TodayOpts, num: Map<string, num
     const a = mins(r.at);
     const b = r.end && mins(r.end) > a ? mins(r.end) : a + 10;
     const dn = r.done.includes(k);
-    items.push({ a, b, html: (lane, lanes) => piece(a, b, `rt ${dn ? "dn" : ""}`, () => `data-rt="${r.id}" role="checkbox" aria-checked="${dn}" title="${esc(`루틴 ${r.at}${r.end ? `–${r.end}` : ""} · ${repeatLabel(r)}${streak(r, k) ? ` · ${streak(r, k)}일째` : ""} · 누르면 ${dn ? "안 함으로" : "오늘 함"}`)}"`, (p) => (p.first ? `<span class="t">${esc(r.title)}${dn ? " ✓" : ""}</span>` : ""), lane, lanes) });
+    items.push({ a, b, html: (lane, lanes) => piece(a, b, `rt ${dn ? "dn" : ""}`, (p) => `data-rt="${r.id}" tabindex="${p.first || (a < S && p.row === 0) ? 0 : -1}" role="checkbox" aria-label="${esc(r.title)} 루틴 완료" aria-checked="${dn}" title="${esc(`루틴 ${r.at}${r.end ? `–${r.end}` : ""} · ${repeatLabel(r)}${streak(r, k) ? ` · ${streak(r, k)}일째` : ""} · 누르면 ${dn ? "안 함으로" : "오늘 함"}`)}"`, (p) => (p.first ? `<span class="t">${esc(r.title)}${dn ? " ✓" : ""}</span>` : ""), lane, lanes) });
   }
   // Lanes per cluster of overlapping items (a lone item keeps the whole row).
   items.sort((x, y) => x.a - y.a);
@@ -344,15 +450,31 @@ export function dayTable(ctx: Ctx, k: string, o: TodayOpts, num: Map<string, num
   let grid = "";
   for (let H = S / 60; H < E / 60; H++) grid += `<div class="hrow"><span class="hl">${String(H).padStart(2, "0")}:00</span>${"<i></i>".repeat(6)}</div>`;
   const dups = duplicates(ctx.s).filter((d) => d.x.kind === "event" && d.x.date === k);
+  const allDayItems = allDay.map(e => {
+    const label = `종일 · ${esc(e.title)}`;
+    if (!ctx.canEdit) return `<span class="chip ${e.provisional ? "prov" : ""}" data-ev="${e.id}">${label}</span>`;
+    const times = e.reminders.map(r => r.startsWith(k+"T") ? r.slice(11) : r.slice(5).replace("T"," "));
+    const alarm = times.length ? `알림 ${times[0]}${times.length > 1 ? " 외 "+(times.length-1)+"건" : ""}` : "알림 없음";
+    return `<button type="button" class="chip ${e.provisional ? "prov" : ""}" data-ev="${e.id}" title="${label} · 시각과 알림 편집"><span>${label}</span><small>${esc(alarm)}</small></button>`;
+  }).join("");
   return `<div class="dt panel g">
-    <div class="dta">${allDay.map((e) => `<span class="chip ${e.provisional ? "prov" : ""}" data-ev="${e.id}">종일 · ${esc(e.title)}</span>`).join("")}${dups.length ? `<button class="warnlink" data-checks>같은 일정 ${dups.length + 1}개 · 합치기</button>` : ""}<span class="mode"><button data-dr="work" class="${o.range === "work" ? "on" : ""}" title="07:00–18:00">07–18</button><button data-dr="all" class="${o.range === "all" ? "on" : ""}" title="07:00–21:00 · 야근하는 날">07–21 야근</button></span></div>
-    <div class="dtgw"><div class="dhd"><span></span><span>:00</span><span>:10</span><span>:20</span><span>:30</span><span>:40</span><span>:50</span></div>
-      <div class="dtg" data-dtg="${k}" data-s="${S}" data-e="${E}" style="--rows:${rows}">${grid}<div class="dly" data-dtc title="끌면 새 일정 · 할 일을 끌어 놓으면 작업 시간 (5분 단위)">${h}</div></div></div>
+    <div class="dta day-tools">
+      ${choices("dayModes","시간표 보기",school ? "교시" : o.range === "work" ? "07–18" : "07–21 야근",`
+        ${ctx.canEdit ? `<button data-dr="school" aria-pressed="${school}">교시</button>` : ""}
+        <button data-dr="work" aria-pressed="${!school && o.range==="work"}">07–18</button>
+        <button data-dr="all" aria-pressed="${!school && o.range==="all"}">07–21 야근</button>`)}
+      ${nextAt !== undefined ? `<span class="day-next">다음 ${hhmm(nextAt)} · ${esc(timed.find(e=>mins(e.start!)===nextAt)!.title)}</span>` : ""}
+      ${ctx.canEdit ? `<span class="slot-help" ${o.usedGrid ? "hidden" : ""}>${school ? "한 칸 5분 · 끌어서 일정 추가" : "빈칸 클릭 또는 드래그로 일정 추가"}</span>` : ""}
+    </div>
+    ${allDayItems || dups.length ? `<div class="dta all-day-items">${allDayItems}${dups.length ? `<button class="warnlink" data-checks>같은 일정 ${dups.length + 1}개 · 합치기</button>` : ""}</div>` : ""}
+    ${outsideList ? `<div class="off-hours"><span>표 밖</span>${outsideList}</div>` : ""}
+    ${school ? schoolTable(ctx,k,timed) : `<div class="dtgw"><div class="dhd"><span></span><span>:00</span><span>:10</span><span>:20</span><span>:30</span><span>:40</span><span>:50</span></div>
+      <div class="dtg" data-dtg="${k}" data-s="${S}" data-e="${E}" style="--rows:${rows}">${grid}<div class="dly" data-dtc aria-label="빈칸을 끌어 일정 추가 · 할 일을 끌어 놓아 작업 시간 지정 (5분 단위)">${h}</div></div></div>`}
   </div>`;
 }
 
 function stepRows(t: Task, n: number, open: boolean): string {
-  if (!t.subs.length || !open) return "";
+  if (!open) return "";
   const next = t.subs.findIndex((x) => !x.done);
   return `<div class="steps">${t.subs.map((x, j) => `<div class="step ${x.done ? "done" : ""} ${j === next ? "next" : ""}"><span class="n">${n}-${j + 1}</span><span class="ck ${x.done ? "on" : ""}" data-sub="${t.id}:${j}" role="checkbox" aria-checked="${x.done}" tabindex="0"></span><span class="s">${esc(x.title)}${x.ai ? '<span class="aisug" title="원문에 없던 단계 · AI가 제안">AI 제안</span>' : ""}<button class="subout" data-subout="${t.id}:${j}" title="따로 떼어 할 일 하나로">따로 떼기</button></span>${j === next ? '<span class="tag">다음</span>' : "<span></span>"}</div>`).join("")}<input class="subadd on" data-subadd="${t.id}" placeholder="+ 단계 추가" aria-label="${esc(t.title)} 단계 추가"></div>`;
 }
@@ -377,25 +499,36 @@ export function taskList(ctx: Ctx, k: string, o: TodayOpts, fd: (k: string) => s
     const work = liveEvents(ctx.s).filter((e) => e.workFor === t.id && e.start && `${e.date}T${e.end ?? e.start}` >= `${ctx.today}T${hhmm(ctx.nowM)}`).sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start))[0];
     const lv = urgency(t, ctx.now, ctx.s);
     const by = lv === 1 || lv === 2 ? startBy(t, ctx.s, fd, ctx.today) : "";
+    const date = t.due === ctx.today ? "오늘" : t.due === ymd(addDays(ctx.now,1)) ? "내일" : fd(t.due);
+    const deadline = t.noDue ? "" : `${date}${t.dueTime ? " " + t.dueTime : ""}까지`;
     const tip = t.noDue ? "기한 정하기" : `${fd(t.due)}${t.dueTime ? " " + t.dueTime : ""}까지 · 걸리는 시간 ${effortName(effortOf(t))}${by ? ` · ${by}` : ""} · 눌러서 기한 다시 정하기`;
-    return `<div class="task ${ctx.sel?.has(t.id) ? "sel" : ""}" data-ev="${t.id}" data-task="${t.id}" data-num="${n}" tabindex="0" aria-label="${esc(t.title)} 열기" title="⌘+클릭으로 여러 개 고르기 · 다른 할 일 위에 끌어 놓으면 묶기">
+    return `<div class="task ${ctx.sel?.has(t.id) ? "sel" : ""}" data-ev="${t.id}" data-task="${t.id}" data-num="${n}" tabindex="0" aria-label="${esc(t.title)} 열기" title="하루표에 끌어 놓으면 작업 시간 · ⌘+클릭으로 여러 개 고르기">
       <span class="no" data-num="${n}">${n}</span><span class="ck" data-tdone="${t.id}" role="checkbox" aria-checked="false" tabindex="0" aria-label="${esc(t.title)} 완료"></span>${starBtn(t)}
-      <span class="tn ${t.star === 2 ? "s2b" : ""}">${esc(t.title)}${t.draft ? '<span class="dr">초안</span>' : ""}${t.wait ? `<span class="wait" title="먼저 있어야 할 일">기다림 · ${esc(t.wait)}</span>` : ""}${t.subs.length ? `<button class="pg" data-subs="${t.id}" aria-expanded="${open}">${sd}/${t.subs.length} ${open ? "▾" : "▸"}</button>` : `<button class="pg add" data-subs="${t.id}" title="단계 추가">+</button>`}</span>
-      <span class="wk">${work ? `<span title="작업 시간 ${esc(`${fd(work.date)} ${work.start}–${work.end ?? ""}`)}">⏱ ${work.date === ctx.today ? "" : fd(work.date) + " "}${work.start}</span>` : ""}${t.links?.length ? `<button type="button" class="lk" data-links="${t.id}" title="링크·파일 열기" aria-label="링크·파일 열기">${ICON.link}</button>` : ""}</span><button class="rem R${lv} ${t.noDue ? "none" : ""}" data-rem="${t.id}" title="${esc(tip)}">${t.noDue ? "+ 기한" : remainText(t, ctx.now, off)}</button></div>${stepRows(t, n, open)}`;
+      <span class="tn ${t.star === 2 ? "s2b" : ""}">${esc(t.title)}${t.draft ? '<span class="dr">초안</span>' : ""}${t.wait ? `<span class="wait" title="먼저 있어야 할 일">기다림 · ${esc(t.wait)}</span>` : ""}${t.subs.length ? `<button class="pg" data-subs="${t.id}" aria-label="하위 단계 ${t.subs.length}개 중 ${sd}개 완료" aria-expanded="${open}">${sd}/${t.subs.length} ${open ? "▾" : "▸"}</button>` : `<button class="pg add" data-subs="${t.id}" title="단계 추가">+</button>`}</span>
+      <span class="wk">${ctx.canEdit && deadline ? `<span class="task-deadline">${esc(deadline)}</span>` : ""}${!work && ctx.canEdit ? `<small class="task-effort" title="예상 소요 시간"><span>예상 </span>${effortName(effortOf(t))}</small>` : ""}${work ? `<span title="작업 시간 ${esc(`${fd(work.date)} ${work.start}–${work.end ?? ""}`)}">⏱ ${work.date === ctx.today ? "" : fd(work.date) + " "}${work.start}</span>` : ""}${t.links?.length ? `<button type="button" class="lk" data-links="${t.id}" title="링크·파일 열기" aria-label="링크·파일 열기">${ICON.link}</button>` : ""}</span><button class="rem R${lv} ${!t.noDue && t.due > ymd(addDays(ctx.now,1)) ? "far" : ""} ${t.noDue ? "none" : ""}" data-rem="${t.id}" aria-label="${esc(t.title)} · ${esc(tip)}" title="${esc(tip)}">${t.noDue ? "+ 기한" : t.due > ymd(addDays(ctx.now,1)) ? date : remainText(t, ctx.now, off)}</button></div>${stepRows(t, n, open)}`;
   };
-  const chip = (key: TodayOpts["filter"], name: string, c: number) => `<button class="${o.filter === key ? "on" : ""}" data-tf="${key}">${name}<b>${c}</b></button>`;
+  const chip = (key: TodayOpts["filter"], name: string, c: number) => `<button class="${o.filter === key ? "on" : ""}" data-tf="${key}" aria-pressed="${o.filter === key}">${name}${c ? `<b>${c}</b>` : ""}</button>`;
   const t1 = today.filter(pass);
   const t2 = later.filter(pass);
   const t3 = undated.filter(pass);
   const d = parseDay(k);
+  const dateLabel = `${d.getMonth()+1}/${d.getDate()}(${DOW[d.getDay()]})`;
+  const filteredOut = all.length > 0 && !t1.length && !t2.length && !t3.length;
   return `<div class="tl panel g">
-    <div class="ph"><b>할 일</b><span>번호 = 하루표의 번호${done.length ? ` · 완료 ${done.length}` : ""}</span></div>
-    <div class="sum">${chip("all", "전체", all.length)}${chip("now", "지금 할 것", count("now"))}${chip("urgent", "급함", count("urgent"))}${chip("imp", "중요", count("imp"))}${chip("rest", "나머지", count("rest"))}</div>
-    ${all.length === 0 ? '<div class="none">없음 · 「금요일까지 보고서」처럼 쓰면 들어갑니다</div>' : ""}
-    ${t1.length ? `<div class="grp">오늘 ${d.getMonth() + 1}/${d.getDate()}(${DOW[d.getDay()]})<span>${t1.length}</span></div>${t1.map(row).join("")}` : ""}
+    <div class="ph"><b>할 일</b>${done.length ? `<button type="button" data-show-done aria-expanded="${!!ctx.open?.has("done")}">완료 ${done.length}</button>` : ""}</div>
+    <div class="sum">${chip("all", "전체", all.length)}${chip("now", "지금 할 것", count("now"))}${choices("taskFilters","할 일 필터",o.filter==="urgent" ? "급함" : o.filter==="imp" ? "중요" : o.filter==="rest" ? "나머지" : "필터",`${chip("urgent", "급함", count("urgent"))}${chip("imp", "중요", count("imp"))}${chip("rest", "나머지", count("rest"))}`)}</div>
+    ${ctx.canEdit ? `<form class="task-entry"><input placeholder="＋ ${k === ctx.today ? "" : dateLabel + " "}할 일 추가 · Enter" autocomplete="off" aria-label="새 할 일" maxlength="160"><select data-task-due aria-label="새 할 일 기한" title="이 할 일의 기한">
+      <option value="${k}">${k === ctx.today ? "오늘" : fd(k)}까지</option>
+      ${k !== ctx.today ? `<option value="${ctx.today}">오늘까지</option>` : ""}
+      ${[1, 7].map(days => ymd(addDays(parseDay(ctx.today), days))).filter(day => day !== k).map(day => `<option value="${day}">${day === ymd(addDays(parseDay(ctx.today), 1)) ? "내일" : fd(day)}까지</option>`).join("")}
+      <option value="none">기한 없음</option>
+    </select><button type="submit">추가</button>${t1.some(t => t.due < ctx.today) ? '<button type="button" title="밀린 할 일 일괄 변경" class="late-pick" data-late>밀린 일 변경</button>' : ""}</form>` : ""}
+    ${all.length === 0 ? '<div class="none">남은 할 일이 없어요</div>' : ""}
+    ${filteredOut ? `<div class="empty-tasks" role="status">이 조건에 맞는 할 일이 없어요<button data-tf="all">전체 ${all.length}개 보기</button></div>` : ""}
+    ${t1.length ? `<div class="grp">${k === ctx.today ? "오늘 " : ""}${dateLabel}까지<span>${t1.length}</span></div>${t1.map(row).join("")}` : ""}
     ${t2.length ? `<div class="grp later">나중<span>${t2.length}</span></div><div class="laterl">${t2.map(row).join("")}</div>` : ""}
     ${t3.length ? `<div class="grp later">날짜 없는 할 일<span>${t3.length}</span></div><div class="laterl">${t3.map(row).join("")}</div>` : ""}
-    ${(ctx.sel?.size ?? 0) >= 2 ? `<div class="mbar"><b>${ctx.sel!.size}개 고름</b><button data-selclear>취소</button><button class="pri" data-mergeopen>하나로 묶기</button></div>` : (ctx.sel?.size ?? 0) === 1 ? '<div class="mbar hint">⌘+클릭으로 묶을 할 일을 더 고르세요<button data-selclear>취소</button></div>' : ""}
+    ${(ctx.sel?.size ?? 0) >= 2 ? `<div class="mbar"><b>${ctx.sel!.size}개 고름</b><button data-selclear>취소</button><button data-bulk="edit">일괄 수정</button><button class="pri" data-mergeopen>하나로 묶기</button></div>` : (ctx.sel?.size ?? 0) === 1 ? '<div class="mbar hint">⌘+클릭으로 묶을 할 일을 더 고르세요<button data-selclear>취소</button></div>' : ""}
     ${done.length ? `<details class="fold" data-fold="done" ${ctx.open?.has("done") ? "open" : ""}><summary>완료 ${done.length}</summary>${ctx.open?.has("done") ? done.map((t) => `<div class="task done" data-ev="${t.id}"><span></span><span class="ck on" data-tdone="${t.id}" role="checkbox" aria-checked="true" tabindex="0"></span><span></span><span class="tn">${esc(t.title)}</span><span class="due"></span></div>`).join("") : ""}</details>` : ""}
   </div>`;
 }
@@ -520,10 +653,12 @@ export function rightStack(ctx: Ctx, k: string, fd: (k: string) => string, o?: P
   const stars = o?.upStars ?? "all";
   // D-day from the real today, whatever day is shown (11-02: 11/7을 보면 11/8이 D-1로 나오던 것).
   const b = upcomingBand(ctx, ctx.today ?? k, fd, range, o?.bandW ?? 560, stars);
-  const pick = (v: StarPick, label: string, cls: string) => `<button class="${v === stars ? "on" : ""}" data-upstars="${v}" title="${label}"><span class="star ${cls}">★</span></button>`;
+  const pick = (v: StarPick, label: string) => `<button data-upstars="${v}" aria-pressed="${v===stars}">${label}</button>`;
   return `<div class="rstack">
-    <div class="panel g ups ${b.shown ? "" : "empty"}"><div class="ph"><b>다가오는 주요 일정</b><span class="useg stars">${pick(1, "노랑 ★만", "s1")}${pick(2, "빨강 ★만", "s2")}${pick("all", "노랑·빨강 둘 다", "half")}</span><span class="useg">${b.later ? `<button class="ulater" data-uprange="120" title="120일로 넓히기">그 뒤 ${b.later}개</button>` : ""}${([30, 60, 120] as const).map((v) => `<button class="${v === range ? "on" : ""}" data-uprange="${v}">${v}일</button>`).join("")}</span></div>
-      ${b.shown ? b.html : `<div class="none">${range}일 안에 ${stars === 1 ? "노랑 ★" : stars === 2 ? "빨강 ★" : "★ 표시한"} 일정·할 일이 없어요</div>`}</div>
+    <div class="panel g ups ${b.shown ? "" : "empty"}"><div class="ph"><b>다가오는 주요 일정</b>${b.later ? `<button class="ulater" data-uprange="120">그 뒤 ${b.later}개</button>` : ""}
+      ${choices("upStars","중요도",stars===1 ? "중요" : stars===2 ? "매우 중요" : "전체",pick("all","전체")+pick(1,"중요")+pick(2,"매우 중요"))}
+      ${choices("upDays","조회 기간",range+"일",[30,60,120].map(days=>`<button data-uprange="${days}" aria-pressed="${days===range}">${days}일</button>`).join(""))}</div>
+      ${b.shown ? b.html : `<div class="none">표시할 일정이 없어요</div>`}</div>
   </div>`;
 }
 
@@ -532,7 +667,7 @@ export function todayView(ctx: Ctx, o: TodayOpts, fd: (k: string) => string, che
   const { num } = orderedTasks(ctx.s, k === ctx.today ? ctx.today : k, ctx.now);
   return `<div class="tdv">
     ${checks}
-    <div class="tgrid">${dayTable(ctx, k, o, num, fd)}${taskList(ctx, k, o, fd)}${rightStack(ctx, k, fd, o)}</div>
+    <div class="tgrid${num.size <= 3 ? " few-tasks" : ""}">${dayTable(ctx, k, o, num, fd)}${taskList(ctx, k, o, fd)}${rightStack(ctx, k, fd, o)}</div>
   </div>`;
 }
 
@@ -607,7 +742,7 @@ export function phoneToday(ctx: Ctx, o: TodayOpts, fd: (k: string) => string): s
   // 세로 시간 줄: 학교·외부·개인 점, 지난 일은 옅게, 오늘이면 지금 시각 선.
   const items = [
     ...evs.map((e) => ({ at: e.start ?? "", html: `<div class="prow pev ${isToday && (e.end ? e.end <= hm : !!e.start && e.start < hm) ? "past" : ""} ${e.provisional ? "prov" : ""}" data-ev="${e.id}"><span class="tm">${e.start ?? "종일"}</span><i class="pdot k-${e.area}"></i><span class="tn">${e.star ? `<span class="star s${e.star}">★</span> ` : ""}${esc(e.title)}${times(e) > 1 ? ` <i class="x">×${times(e)}</i>` : ""}${e.provisional ? '<span class="ga">가</span>' : ""}</span><span class="x">${e.end && e.start ? `~${e.end}` : ""}</span></div>` })),
-    ...rts.map((r) => ({ at: r.at, html: `<div class="prow pev rt ${r.done.includes(k) ? "past" : ""}"><span class="tm">${r.at}</span><i class="pdot k-rt"></i><span class="tn"><button class="rtb" data-rt="${r.id}" role="checkbox" aria-checked="${r.done.includes(k)}">${esc(r.title)}${r.done.includes(k) ? " ✓" : ""}</button></span><span class="x">루틴</span></div>` })),
+    ...rts.map((r) => ({ at: r.at, html: `<div class="prow pev rt ${r.done.includes(k) ? "past" : ""}"><span class="tm">${r.at}</span><i class="pdot k-rt"></i><span class="tn"><button class="rtb" data-rt="${r.id}" tabindex="0" role="checkbox" aria-label="${esc(r.title)} 루틴 완료" aria-checked="${r.done.includes(k)}">${esc(r.title)}${r.done.includes(k) ? " ✓" : ""}</button></span><span class="x">루틴</span></div>` })),
     ...(isToday ? [{ at: hm, html: `<div class="pnowline"><span>${hm}</span></div>` }] : [])
 ].sort((a, b) => a.at.localeCompare(b.at));
   const ups = upcoming(ctx.s, k, fd).slice(0, 4);

@@ -5,7 +5,7 @@ import { mountBlackhole, type BlackholeApp } from "../src/calendar/app";
 import type { BlackholeAdapter } from "../src/calendar/adapter";
 import { memoryAdapter } from "../src/calendar/memory-adapter";
 import { emptyState, sharedFrom, type CalendarState, type Routine } from "../src/calendar/model";
-import { isUrgent, orderedTasks, routineOn, streak, urgency } from "../src/calendar/views/today";
+import { schoolSlots, isUrgent, orderedTasks, routineOn, streak, urgency } from "../src/calendar/views/today";
 
 const NOW = new Date(2026, 9, 27, 10, 40); // 화요일
 let app: BlackholeApp | null = null;
@@ -52,7 +52,7 @@ describe("order and numbers", () => {
     const rem = (id: string) => root.querySelector<HTMLElement>(`.tl .task[data-ev="${id}"] .rem`)!;
     expect([rem("t1").textContent, rem("t1").classList.contains("R3")]).toEqual(["+10분", true]);
     expect(rem("t2").textContent).toBe("4시간");
-    expect(rem("t4").textContent).toBe("D-5");
+    expect(rem("t4").textContent).toContain("11/1");
     expect(root.querySelector('.dtg [data-ev="t2"]')).toBeNull();
   });
 
@@ -262,4 +262,110 @@ describe("month: this week always the second row", () => {
     app!.setView("week", "2026-10-27");
     expect(root.querySelector(".fc .bh-pd")).toBeNull();
   });
+});
+
+describe("day view interactions", () => {
+  it("preserves an unfinished task, caret and deadline across refreshes and resets after submit", async () => {
+    const root = await mount(base());
+    const draft = () => root.querySelector<HTMLInputElement>(".task-entry input")!;
+    const due = () => root.querySelector<HTMLSelectElement>("[data-task-due]")!;
+    draft().focus();
+    draft().value = "자료 정리";
+    draft().dispatchEvent(new Event("input", {bubbles:true}));
+    draft().setSelectionRange(2, 2);
+    const composing = draft();
+    composing.dispatchEvent(new Event("compositionstart", { bubbles:true }));
+    app!.setView("day", "2026-10-27");
+    expect(draft()).toBe(composing);
+    composing.dispatchEvent(new Event("compositionend", { bubbles:true }));
+    await tick();
+    due().value = "2026-10-28";
+    due().dispatchEvent(new Event("input", {bubbles:true}));
+    app!.setView("day", "2026-10-27");
+    expect(draft().selectionStart).toBe(2);
+    expect(due().value).toBe("2026-10-28");
+    root.querySelector<HTMLButtonElement>(".task-entry [type=submit]")!.click();
+    await tick();
+    expect(app!.state.tasks.at(-1)).toMatchObject({ title:"자료 정리", due:"2026-10-28" });
+    expect(due().value).toBe("2026-10-27");
+    draft().value = "언젠가 읽기";
+    due().value = "none";
+    root.querySelector<HTMLButtonElement>(".task-entry [type=submit]")!.click();
+    await tick();
+    expect(app!.state.tasks.at(-1)?.noDue).toBe(true);
+    expect(root.querySelector(".tl")?.textContent).toContain("날짜 없는 할 일");
+  });
+
+  it("links wrapped appointments and lets the header open and close completed tasks", async () => {
+    const st = base();
+    st.tasks[0].done = true;
+    const root = await mount(st);
+    const parts = root.querySelectorAll<HTMLElement>('[data-evbox="e1"]');
+    expect(parts).toHaveLength(2);
+    expect(parts[1].textContent).toContain("대의원회");
+    expect(parts[1].tabIndex).toBe(-1);
+    parts[0].dispatchEvent(new Event("pointerover", { bubbles:true }));
+    expect(parts[1].classList.contains("linked-piece")).toBe(true);
+    parts[0].dispatchEvent(new Event("pointerout", { bubbles:true }));
+    expect(parts[1].classList.contains("linked-piece")).toBe(false);
+    const complete = () => root.querySelector<HTMLButtonElement>("[data-show-done]")!;
+    complete().click();
+    await tick();
+    expect(root.querySelector(".task.done")?.textContent).toContain("출석부 정리");
+    complete().click();
+    await tick();
+    expect(root.querySelector(".task.done")).toBeNull();
+  });
+});
+
+describe("학교 시간표", () => {
+  it("설정한 수업 사이의 쉬는시간과 점심을 분리하고 겹치는 교시는 거부한다", () => {
+    const st = {...base().settings, periods:["08:51-09:34","09:46-10:30","11:30-12:15"], lunch:"10:35-11:25"};
+    expect(schoolSlots(st).slice(1).map(x=>[x.label,x.b-x.a])).toEqual([
+      ["쉬는시간",1],["1교시",43],["쉬는시간",12],["2교시",44],["쉬는시간",5],["점심시간",50],["쉬는시간",5],["3교시",45]
+    ]);
+    expect(schoolSlots({...st,periods:["08:50-09:40","09:30-10:30"]})).toEqual([]);
+  });
+  it("현재 교시와 여러 구간에 걸친 일정을 표시하고 시간 보기로 돌아간다",async()=>{
+    const root=await mount(base());
+    root.querySelector<HTMLButtonElement>("[data-dr=school]")!.click();
+    expect(root.querySelectorAll(".school-row.lesson")).toHaveLength(7);
+    const firstLine = root.querySelector(".school-row.lesson")!.closest(".period-line")!;
+    expect(firstLine.querySelectorAll(".lesson .period-cell")).toHaveLength(9);
+    expect(firstLine.querySelectorAll(".recess .period-cell")).toHaveLength(2);
+    expect(root.querySelectorAll(".school-row[data-a='740'] .period-cell")).toHaveLength(12);
+    expect(root.querySelectorAll(".school-row[data-a='955'][data-b='980'] .period-cell")).toHaveLength(5);
+    for (const cell of root.querySelectorAll<HTMLElement>(".period-cell")) {
+      expect(Number(cell.dataset.to)-Number(cell.dataset.from)).toBe(5);
+    }
+    const press = (from: number, key: string, to: number) => {
+      const el = root.querySelector<HTMLButtonElement>(`.period-cell[data-from="${from}"]`)!;
+      el.focus();
+      el.dispatchEvent(new KeyboardEvent("keydown",{key,bubbles:true}));
+      expect((document.activeElement as HTMLElement).dataset.from).toBe(String(to));
+    };
+    press(540,"ArrowDown",595);
+    press(595,"ArrowUp",540);
+    press(570,"ArrowRight",575);
+    press(575,"ArrowLeft",570);
+    expect(root.querySelector(".school-row[aria-current]")?.textContent).toContain("3교시");
+    expect(root.querySelectorAll(".school-event[data-ev=e1]")).toHaveLength(2);
+    expect(root.querySelector(".school-row[data-a='855']")?.closest(".period-line")?.textContent).toContain("계속");
+    root.querySelector<HTMLButtonElement>("[data-dr=work]")!.click();
+    expect(root.querySelector(".dtg")).toBeTruthy();
+    expect(root.querySelector(".school-table")).toBeNull();
+  });
+});
+
+it("교시별 5분 칸, 쉬는시간 전체 선택, 임의 분 단위 끝 시각", async () => {
+  const st = base();
+  st.settings.periods[0] = "08:50-09:33";
+  const root = await mount(st);
+  root.querySelector<HTMLButtonElement>("[data-dr=school]")!.click();
+  const first = root.querySelector(".school-row.lesson")!;
+  expect(first.querySelectorAll(".period-cell")).toHaveLength(9);
+  expect(first.querySelector(".period-cell:last-child")?.getAttribute("data-to")).toBe("573");
+  expect(root.querySelector(".school-row[data-a='573'] [data-school-add]")?.textContent).toContain("09:33–09:45");
+  expect(root.querySelector(".period-cell[data-from='640']")?.getAttribute("aria-current")).toBe("time");
+  expect(root.querySelector(".period-cell[data-from='820']")?.classList.contains("occupied")).toBe(true);
 });

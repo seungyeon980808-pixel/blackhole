@@ -1,0 +1,296 @@
+/* Desktop interaction colours. The paper theme keeps its monochrome controls. */
+html:not(.phone) .bh.glass {
+  --action:#225ad7; --progress:#5eead4; --alert:#ff9aaa; --important:#ffcf71;
+  --control:31px; --corner:7px;
+}
+html:not(.phone) .bh.glass[data-mode=light] { --progress:#006857; --alert:#ab1337; --important:#845000; }
+html.native-glass:not(.phone) .bh.glass[data-mode=dark] .tdv .panel.g {
+  background:rgba(11,30,59,.48);
+  --ink2:#e1eaf6; --ink3:#cbd9ea;
+}
+html:not(.phone) .bh.glass :is(.barin .nb,.barin .commands-button,.barin .dctl,.barin .find,.barin .seg,.focus-toggle) {
+  min-height:var(--control); border-radius:var(--corner); font-weight:600;
+}
+html:not(.phone) .bh.glass :is(.title-edit button[type=submit],.settings .ai-actions [data-claude=save]) {
+  background:var(--action); color:#fff; border:1px solid #ffffff42; border-radius:var(--corner); font-weight:700;
+}
+html:not(.phone) .bh.glass .tdv :is(.sum,.mode,.useg) button:not(.on) {
+  color:var(--ink2); border-color:transparent; background:none;
+}
+html:not(.phone) .bh.glass .tdv :is(.sum,.mode,.useg) button.on {
+  background:var(--ink); color:var(--x-inv); border-color:transparent; font-weight:700;
+}
+html:not(.phone) .bh.glass .tdv .sum button { padding:4px 6px; font-size:12px; border-radius:6px; }
+html:not(.phone) .bh.glass .tdv .sum button b { margin-left:4px; }
+html:not(.phone) .bh.glass :is(.school-row[aria-current] strong,.focus-current h3) { color:var(--progress); }
+html:not(.phone) .bh.glass .focus-track span { background:var(--progress); }
+html:not(.phone) .bh.glass .tdv .tl .task .star.s1 { color:var(--important); }
+html:not(.phone) .bh.glass .tdv .tl .task .star.s2 { color:var(--alert); }
+
+/* Calendar takes the largest share. At laptop widths stack upcoming below tasks. */
+@container (min-width:620px) and (max-width:1449px) {
+  html:not(.phone) .bh .tdv .tgrid, html:not(.phone) .bh .tdv .tgrid.few-tasks {
+    grid-template-columns:minmax(0,1.89fr) minmax(306px,1fr);
+    grid-template-rows:minmax(0,1fr) fit-content(41%);
+    grid-template-areas:"dt tl" "dt rs";
+  }
+  .bh .tdv .tgrid > .dt { grid-area:dt; }
+  .bh .tdv .tgrid > .tl { grid-area:tl; }
+  .bh .tdv .tgrid > .rstack { grid-area:rs; }
+}
+@container (min-width:1450px) {
+  html:not(.phone) .bh .tdv .tgrid, html:not(.phone) .bh .tdv .tgrid.few-tasks { grid-template-columns:minmax(0,1.85fr) minmax(340px,1fr) minmax(235px,.68fr); }
+}
+
+.bh #bhMore { position:absolute; z-index:160; background:var(--x-pop,var(--x-pinbg)); border:1px solid var(--x-line); color:var(--ink); padding:5px; border-radius:10px; box-shadow:0 8px 25px #06163140; }
+.bh #bhMore button { display:flex; width:100%; justify-content:space-between; gap:16px; padding:8px 10px; background:none; color:inherit; border:0; border-radius:6px; font-size:13px; }
+.bh #bhMore button:is(:hover,:focus-visible) { background:var(--x-chip); }
+.bh #bhMore kbd { font:inherit; color:var(--ink2); }
+.bh .barin .nb.more-trigger, .bh .tool .more-trigger { font:700 17px/1 system-ui; padding:0; letter-spacing:0; }
+html:not(.phone) .bh.glass .barin .cell .today { width:auto; min-width:43px; }
+html:not(.phone) .bh.glass .barin .cell.r { gap:6px; }
+html:not(.phone) .bh.glass .barin .conn:not(.warn) { display:none; }
+@container (min-width:760px) {
+  html:not(.phone) .bh.glass .barin { grid-template-columns:minmax(0,1fr) max-content; }
+  html:not(.phone) .bh.glass .barin .cell.r { grid-column:2; }
+  html:not(.phone) .bh.glass .barin .cell .find { max-width:410px; }
+}
+@container (max-width:759px) {
+  html:not(.phone) .bh.glass .barin { display:flex; flex-wrap:wrap; gap:6px; }
+  html:not(.phone) .bh.glass .barin .cell { flex:1 1 100%; }
+  html:not(.phone) .bh.glass .barin .cell.r { flex-wrap:wrap; }
+}
+
+/* Keep the task name on its own line. The number is shared with the calendar. */
+html:not(.phone) .bh .tdv .tl .task[data-task] {
+  align-items:start;
+}
+html:not(.phone) .bh .tl .task[data-task] > .no { grid-area:num; margin-top:2px; }
+html:not(.phone) .bh .tl .task[data-task] > .ck { grid-area:check; margin-top:2px; }
+html:not(.phone) .bh .tl .task[data-task] > .star { grid-area:star; justify-self:end; min-width:22px; }
+html:not(.phone) .bh .tdv .tl .task[data-task] > .tn {
+  grid-area:title; white-space:normal; word-break:keep-all; overflow-wrap:anywhere; font-weight:600; text-align:left; line-height:1.45;
+}
+html:not(.phone) .bh .tdv .tl .task[data-task] > .wk {
+  grid-area:meta; font-size:12px; line-height:1.45; color:var(--ink2); align-self:center;
+  white-space:normal; flex-wrap:wrap; gap:1px 7px; min-width:0;
+}
+html:not(.phone) .bh .tdv .tl .task[data-task] > .rem { grid-area:due; justify-self:end; font-size:11.5px; visibility:visible; }
+html:not(.phone) .bh .tl .wk .task-effort { display:inline; font-size:12px; color:inherit; }
+html:not(.phone) .bh .tl .wk .task-effort span { display:inline; }
+html:not(.phone) .bh .tl .task-deadline + :is(small,span)::before { content:"· "; }
+html:not(.phone) .bh .tl .task[data-task] + .task[data-task] { border-top:1px solid var(--x-hair); }
+html:not(.phone) .bh.glass .tdv .tl .task .rem:is(.R3,.R2) { background:#ff9aaa; color:#46102a; }
+html:not(.phone) .bh.glass .tdv .tl .task .rem.R1 { background:#ffcf71; color:#3d2705; }
+
+.bh .panelbar [data-service] {
+  display:inline-flex; align-items:center; gap:6px; min-width:0; min-height:28px; padding:4px 8px;
+  font-size:12px; font-weight:600; color:var(--ink); background:var(--x-chip); border:1px solid var(--x-line);
+  border-radius:7px; white-space:nowrap;
+}
+.bh .panelbar [data-service]::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--ink2); }
+.bh .panelbar [data-service][data-state=warn]::before { background:var(--important,currentColor); }
+.bh .panelbar [data-service][data-state=ok]::before { background:var(--progress,currentColor); }
+.bh .panelbar [data-service]::after { content:"›"; font-size:15px; }
+.bh .panelbar [data-panel=close] { min-width:28px; min-height:28px; }
+html:not(.phone) .bh.glass .thread { line-height:1.55; overflow-wrap:anywhere; }
+
+.bh [data-save-state] { width:42px; font-size:12px; color:var(--ink2); white-space:nowrap; }
+@container (max-width:930px) { .bh [data-save-state] { display:none; } }
+html:not(.phone) .bh .tl .task[data-task] .no { cursor:grab; }
+html:not(.phone) .bh .tl .task[data-task]:hover .no { font-size:0; }
+html:not(.phone) .bh .tl .task[data-task]:hover .no::before { content:"⠿"; font:15px system-ui; }
+.bh[data-day-drag=task] .school-row:hover, .bh[data-day-drag=task] .dtg:hover {
+  box-shadow:inset 0 0 0 2px var(--progress,var(--slot-line)); cursor:copy;
+}
+.bh .period-bookings .school-event:hover { text-decoration:underline; text-underline-offset:3px; }
+html:not(.phone) .bh .tdv .tl .task .ck:hover { box-shadow:0 0 0 3px var(--x-sel); }
+html:not(.phone) .bh .tdv .tl .task .ck:hover::after { content:"✓"; display:block; line-height:13px; text-align:center; font-size:12px; }
+@media (prefers-reduced-motion:no-preference) {
+  .bh :is([data-dr],[data-tf],[data-service],[data-more],.school-row,.school-event,.task .ck) {
+    transition:background-color .12s ease-out,box-shadow .12s ease-out,color .12s ease-out;
+  }
+}
+
+html:not(.phone) .bh .tdv .tl .laterl { opacity:1; }
+
+
+html:not(.phone) .bh .tdv .tl .task[data-task] > .rem.none { color:var(--ink2); }
+html:not(.phone) .bh .tdv .tl .task[data-task] > .wk:empty { display:none; }
+.bh .panelbar [data-service]:hover { background:var(--x-sel); }
+.bh #bhMore [data-ai-settings]::after { content:"›"; }
+.bh .tdv .tl .task[data-task] .task-deadline { word-break:keep-all; }
+@container tasks (max-width:315px) {
+  .bh .tdv .tl .sum { gap:2px; }
+  html:not(.phone) .bh.glass .tdv .tl .sum button { padding:5px 4px; }
+}
+
+
+/* The grid's origin is the bell time, and the minute scale is shared by every line. */
+.bh .school-table {
+  --rail:96px; --rest:color-mix(in srgb,var(--ink) 13%,transparent);
+
+  --now:var(--progress,var(--ink)); --line:color-mix(in srgb,var(--ink) 15%,transparent);
+  container-type:inline-size; user-select:none; -webkit-user-select:none;
+  gap:0; padding:2px 10px 12px 8px; font-variant-numeric:tabular-nums;
+}
+.bh.glass .school-table { --rest:color-mix(in srgb,var(--now) 9%,transparent); }
+.bh .period-head { display:flex; align-items:center; gap:12px; font-size:12px; min-height:33px; color:var(--ink2); }
+.bh .period-head small { font:inherit; }
+.bh .period-head strong { color:var(--now); font-weight:650; }
+.bh .period-head > span { margin-left:auto; display:flex; align-items:center; gap:6px; }
+.bh .period-head > span::before { content:""; width:12px; height:12px; border-radius:3px; background:var(--rest); border:1px solid var(--line); }
+.bh .school-table .period-head [data-school-settings] { text-decoration:none; padding:5px 0; font-size:12px; }
+.bh .period-head [data-school-settings]::after { content:" ›"; }
+.bh .period-scale { position:relative; flex:none; height:24px; margin-left:var(--rail); font-size:11px; color:var(--ink2); }
+.bh .period-scale span { position:absolute; transform:translateX(-50%); white-space:nowrap; }
+.bh .period-scale span:first-child { transform:none; }
+.bh .period-scale span:last-child { transform:translateX(-100%); }
+.bh .period-line {
+  display:grid; flex:1 0 auto; grid-template-columns:var(--rail) minmax(0,1fr);
+  grid-template-rows:minmax(44px,1fr); border-top:1px solid var(--x-hair);
+}
+.bh .period-line:last-child { border-bottom:1px solid var(--x-hair); }
+.bh .period-line::before {
+  content:""; grid-area:1/2; pointer-events:none;
+  background:linear-gradient(to right,transparent var(--used),color-mix(in srgb,var(--x-off) 50%,transparent) var(--used)),
+    linear-gradient(to right,var(--x-hair) 1px,transparent 1px) 0 0/calc(3 * var(--step)) 100%,
+    linear-gradient(to right,var(--minor) 1px,transparent 1px) 0 0/var(--step) 100%;
+  box-shadow:inset -1px 0 var(--x-hair);
+}
+.bh .period-line .school-row { display:contents; }
+.bh .period-line [data-school-add] { display:flex; flex-direction:column; gap:3px; align-items:start; justify-content:center; grid-column:1; grid-row:1; cursor:ns-resize; padding:4px 2px; touch-action:none; text-align:left; }
+.bh .period-line [data-school-add] b { font-size:14px; font-weight:650; color:var(--ink); }
+.bh .period-line [data-school-add] span { font-size:11.5px; color:var(--ink2); }
+.bh .period-line .school-row[aria-current] [data-school-add] b { color:var(--now); }
+.bh .period-line .period-track {
+  grid-column:2; grid-row:1; display:flex; width:var(--span); margin-left:var(--start); align-self:center;
+  height:100%; min-height:0; align-self:stretch;
+}
+.bh .period-line .recess .period-track { background:var(--rest); }
+.bh .period-line .recess [data-school-add] {
+  grid-column:2; margin-left:calc(var(--start) + var(--span)); width:calc(100% - var(--start) - var(--span));
+  overflow:hidden; align-items:center; font-size:0; min-width:0; padding:0;
+}
+.bh .period-line .recess [data-school-add] :is(b,span) { display:none; }
+.bh .period-line .recess [data-school-add]:is(:hover,:focus-visible)::before { content:"+"; font-size:16px; }
+.bh .period-line button.period-cell { flex:none; border-radius:0; padding:0; background:none; border:0; cursor:crosshair; touch-action:none; position:relative; }
+.bh .period-line .period-cell.occupied { background:color-mix(in srgb,var(--slot-line) 25%,transparent); }
+.bh .period-line .period-cell[aria-current] { box-shadow:inset 3px 0 var(--now); background:color-mix(in srgb,var(--now) 9%,transparent); }
+.bh .period-line .period-cell:is(:hover,:focus-visible) { background:var(--x-sel); outline:2px solid var(--slot-line); outline-offset:-2px; }
+.bh .period-line .period-cell.picking { background:var(--x-sel); box-shadow:inset 0 2px var(--slot-line), inset 0 -2px var(--slot-line); }
+.bh .period-bookings { grid-area:1/2; z-index:1; padding:2px 0 22px; min-width:0; pointer-events:none; align-self:start; }
+.bh .period-bookings .school-event { --indent:min(var(--offset),max(0px,100% - 156px)); margin:1px 0 1px var(--indent); width:fit-content; max-width:calc(100% - var(--indent)); background:var(--x-evbox,var(--x-box)); text-align:left; padding:2px 5px; pointer-events:auto; border-radius:3px; }
+.bh .period-bookings .school-event small { margin-left:4px; }
+.bh .school-row:has([data-school-add]:hover) .period-track, .bh[data-day-drag=task] .school-row:hover .period-track { outline:1px solid var(--now); }
+@container (max-width:440px) {
+  .bh .school-table :is(.period-scale,.period-line) { --rail:88px; }
+  .bh .period-line [data-school-add] span { font-size:10.5px; }
+  .bh .period-head { gap:7px; font-size:11px; flex-wrap:wrap; }
+
+}
+
+html:not(.phone) .bh.glass :is(dialog.direct-event footer button[type=submit],[data-new-event],.tl .task-entry button[type=submit],.inp .inbar .ic.go[data-go]) {
+  background:var(--x-chip); color:var(--ink); border:1px solid var(--x-line); border-radius:var(--corner); font-weight:600;
+}
+html:not(.phone) .bh.glass :is(dialog.direct-event footer button[type=submit],[data-new-event],.tl .task-entry button[type=submit],.inp .inbar .ic.go[data-go]):hover { background:var(--x-sel); }
+html:not(.phone) .bh.glass [data-new-event]:focus-visible { outline:1px solid var(--ink2); outline-offset:1px; }
+.bh .direct-event .pair-event { grid-column:1/-1; display:flex; flex-direction:column; gap:5px; }
+.bh .direct-event .pair-event [data-pair] { align-self:start; padding:3px 0; border:0; font-size:12px; color:var(--ink2); }
+.bh .direct-event .pair-event [data-pair]:hover { color:var(--ink); text-decoration:underline; }
+.bh .direct-event :is([name=secondTitle],[data-interpret])[hidden] { display:none; }
+
+/* Quiet surfaces. Keep actionable edges on focus and during selection. */
+html:not(.phone) .bh.glass .tdv .panel.g { border-color:transparent; box-shadow:none; }
+html:not(.phone) .bh.glass .tdv { --x-hair:color-mix(in srgb,var(--ink) 7%,transparent); }
+html:not(.phone) .bh.glass .tdv :is(.task-entry input,.task-entry select,.dta button.chip,.task-entry button[type=submit]) {
+  border-color:transparent; background:var(--x-chip);
+}
+.bh .period-line { --minor:color-mix(in srgb,var(--ink) 3%,transparent); }
+.bh .period-line:is(:hover,:focus-within), .bh[data-day-drag] .period-line { --minor:var(--x-hair); }
+.bh .tdv .dtg .hrow i { border-left-color:color-mix(in srgb,var(--ink) 4%,transparent); }
+.bh .tdv .dtg .hrow i:nth-of-type(4) { opacity:1; border-left-color:var(--x-hair); }
+.bh .tdv .dtg:has(.ghost) .hrow i { border-left-color:var(--x-hair); }
+.bh .period-line .period-cell:hover:not(:focus-visible) { outline:none; background:var(--x-sel); }
+.bh .period-line .period-cell[aria-current] { box-shadow:inset 2px 0 var(--now); }
+.bh .period-line .period-cell[aria-current]::after { content:""; position:absolute; top:0; left:-2px; width:6px; height:6px; background:var(--now); border-radius:50%; }
+
+html:not(.phone) .bh.glass .barin :is(.nb,.dctl,.seg,.ar) { background:none; border-color:transparent; box-shadow:none; }
+html:not(.phone) .bh.glass .barin .find { background:var(--x-chip); border-color:transparent; }
+html:not(.phone) .bh.glass .barin :is(.nb,.ar,.dlab,.seg button):hover { background:var(--x-sel); }
+.bh .tdv .day-tools { flex-wrap:nowrap; border-bottom:0; gap:10px; padding-bottom:3px; }
+.bh .tdv .day-next { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; min-width:0; font-weight:600; }
+.bh .tdv .day-tools .slot-help { margin-left:auto; }
+.bh .tdv .day-tools .slot-help[hidden] { display:none; }
+.bh .tdv .dta.all-day-items { border-bottom:0; padding-block:3px; }
+.bh .tdv .quiet-choice, .bh .tdv .tl .sum .quiet-choice {
+  flex:none; cursor:pointer; background:none; color:var(--ink2); border:0; font-size:12px; padding:5px 7px; border-radius:5px;
+}
+.bh .tdv .day-tools .quiet-choice { font-size:14px; font-weight:650; color:var(--ink); }
+.bh .quiet-choice::after { content:""; display:inline-block; width:5px; height:5px; border:solid currentColor; border-width:0 1.4px 1.4px 0; transform:rotate(45deg); margin:0 2px 3px 8px; }
+.bh .tdv .quiet-choice:is(:hover,[aria-expanded=true]), .bh .tdv .tl .sum .quiet-choice:hover { background:var(--x-chip); }
+.bh .tdv .quiet-options { position:fixed; inset:auto; margin:0; padding:4px; background:var(--x-pop,var(--x-pinbg)); color:var(--ink); border:1px solid var(--x-line); border-radius:9px; min-width:124px; max-height:60vh; overflow:auto; }
+.bh .tdv .quiet-options[popover]:not(:popover-open) { display:none; }
+.bh .tdv .panel .quiet-options button { display:block; background:none; border:0; width:100%; color:var(--ink); font-size:13px; text-align:left; padding:7px 10px; border-radius:5px; }
+.bh .tdv .panel .quiet-options button[aria-pressed=true] { font-weight:700; background:var(--x-chip); }
+.bh .tdv .panel .quiet-options button:hover { background:var(--x-sel); }
+.bh .tdv .panel .quiet-options button b { float:right; }
+.bh .tdv .ups.empty .none { display:none; }
+
+.bh .tdv .ups .ph { flex-wrap:wrap; gap:2px; }
+.bh .tdv .ups.empty .ph b::after { content:" 없음"; color:var(--ink2); font-weight:400; font-size:12px; }
+.bh .tdv .tl .sum .quiet-choice { margin-left:auto; }
+.bh .tdv .tl .task-entry:has(input:placeholder-shown):not(:focus-within) :is(select,button[type=submit]) { display:none; }
+html:not(.phone) .bh .tdv .tl .task[data-task] {
+  grid-template-columns:17px minmax(0,1fr) auto 22px; grid-template-areas:"check title due star" ". meta meta meta";
+  gap:1px 6px; padding:9px 1px;
+}
+html:not(.phone) .bh .tdv .tl .task[data-task] > .no { display:none; }
+html:not(.phone) .bh .tdv .tl .task[data-task]:has(.wk [title^="작업 시간"]) > .no { display:block; grid-area:2/1; }
+html:not(.phone) .bh .tdv .tl .task[data-task] .rem.R0 { background:none; color:var(--ink2); }
+html:not(.phone) .bh.glass .barin button[data-new-event] { background:none; border-color:transparent; }
+html:not(.phone) .bh.glass .barin button[data-new-event]:hover { background:var(--x-sel); }
+html:not(.phone) .bh .tdv .tl .task[data-task] { cursor:grab; }
+html:not(.phone) .bh .tdv .tl .task[data-task]:active { cursor:grabbing; }
+html:not(.phone) .bh .tdv .tl .task[data-task] > .wk { grid-column:2/-1; padding:0; }
+html:not(.phone) .bh .tdv .tl .task[data-task] .wk:not(:has([title^="작업 시간"],.lk)) { display:none; }
+html:not(.phone) .bh .tdv .tl .task[data-task] .wk :is(.task-effort,.task-deadline) { display:none; }
+html:not(.phone) .bh .tdv .tl .task[data-task] .wk span::before { content:none; }
+html:not(.phone) .bh .tdv .tl .task[data-task] .rem.far { background:none; color:var(--ink2); font-weight:400; padding:0 2px; }
+@media (hover:hover) {
+  html:not(.phone) .bh .tl .task[data-task]:not(:hover,:focus-within) > .star.s0:not(.hint) { opacity:0; }
+}
+html:not(.phone) .bh.glass .tdv .tl .sum button.on { background:var(--x-sel); color:var(--ink); box-shadow:none; }
+
+html:not(.phone) .bh .panelbar [data-service] { background:none; border-color:transparent; min-width:30px; justify-content:center; }
+html:not(.phone) .bh .panelbar [data-service]:not([data-state=warn]) { font-size:0; gap:0; }
+html:not(.phone) .bh .panelbar [data-service]::after { content:"AI"; font-size:12px; margin-left:5px; }
+html:not(.phone) .bh .panelbar [data-service][data-state=warn]::after { content:none; }
+html:not(.phone) .bh .panelbar [data-service]:hover { background:var(--x-chip); }
+html:not(.phone) .bh.glass .thread .brow .bub.me { color:var(--ink); background:var(--x-chip); }
+html:not(.phone) .bh .thread .btime { font-size:10px; color:var(--ink3); }
+html:not(.phone) .bh .thread .chat-error { font-size:12px; color:var(--ink2); }
+html:not(.phone) .bh .thread .chat-error summary { cursor:pointer; }
+html:not(.phone) .bh.chat-used .inbar .ihint { visibility:hidden; }
+html:not(.phone) .bh.glass .inp.g:not(:focus-within) { border-color:transparent; box-shadow:none; background:var(--x-chip); }
+html:not(.phone) .bh.glass .tdv .tl .task .rem.R2:not(.far) { background:var(--important); color:var(--x-inv); }
+html:not(.phone) .bh.glass .tdv .tl .task .rem.R3:not(.far) { background:var(--alert); color:var(--x-inv); }
+html:not(.phone) .bh.glass .period-line .period-cell.picking { background:color-mix(in srgb,#7cb9ff 36%,transparent); box-shadow:none; }
+html:not(.phone) .bh.glass .period-line .period-cell:focus-visible { outline:2px solid var(--slot-line); }
+@media (prefers-reduced-motion:no-preference) {
+  .bh .tdv :is(.quiet-choice,.star,.period-cell,.task-entry button) { transition:background-color .12s ease, opacity .12s ease; }
+  .bh[data-day-drag] .period-cell { transition:none; }
+}
+
+.bh .brow:not(:hover,:focus-within) .btime.repeat { visibility:hidden; }
+
+/* Search is a single control. Focus follows the wrapper, including its icon. */
+html:not(.phone) .bh.glass :is(.barin .find,.memov .msearch):focus-within {
+  background:color-mix(in srgb,var(--ink) 14%,transparent);
+  border-color:color-mix(in srgb,var(--ink) 36%,transparent);
+  color:var(--ink);
+}
+.bh.doc :is(.tool .find,.memov .msearch):focus-within { border-color:var(--ink); background:#f5f5f5; }
+@media (forced-colors:active) or (prefers-contrast:more) {
+  .bh :is(.find,.msearch):focus-within { outline:2px solid Highlight; outline-offset:1px; }
+}

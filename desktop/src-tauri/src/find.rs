@@ -116,7 +116,7 @@ const ASK_SYSTEM: &str = "너는 사용자의 개인 일정·할 일·기억 기
 pub fn ask_lines(question: &str, lines: &[String]) -> Result<(String, Vec<String>), String> {
     use crate::worker::runners::ChatModel;
     let config = crate::worker::config::WorkerConfig::from_env().map_err(|e| e.message)?;
-    let chat = crate::worker::claude::ClaudeChat::new(&config.claude_model, "low");
+    let chat = config.api_chat("low").map_err(|e| e.message)?;
     let today = chrono::Local::now().format("%Y-%m-%d (%a)").to_string();
     let body = format!("오늘: {today}\n기록:\n{}\n\n질문: {question}", lines.join("\n"));
     let schema = json!({"type":"object","properties":{"answer":{"type":"string"},"ids":{"type":"array","items":{"type":"string"}}},"required":["answer","ids"]});
@@ -132,7 +132,7 @@ const NAME_SYSTEM: &str = "너는 교사의 할 일 목록을 정리하는 도�
 pub fn name_lines(titles: &[String]) -> Result<String, String> {
     use crate::worker::runners::ChatModel;
     let config = crate::worker::config::WorkerConfig::from_env().map_err(|e| e.message)?;
-    let chat = crate::worker::claude::ClaudeChat::new(&config.claude_model, "low");
+    let chat = config.api_chat("low").map_err(|e| e.message)?;
     let schema = json!({"type":"object","properties":{"name":{"type":"string"}},"required":["name"]});
     let raw = chat.chat_json(vec![json!({"role":"system","content":NAME_SYSTEM}), json!({"role":"user","content":titles.join("\n")})], &schema).map_err(|e| e.message)?;
     let v: Value = serde_json::from_str(&raw).map_err(|_| "AI 답을 읽지 못했습니다.".to_string())?;
@@ -146,7 +146,7 @@ const TAG_SYSTEM: &str = "너는 교사의 짧은 기억 메모에 주제 태그
 pub fn tag_lines(lines: &[String], existing: &[String]) -> Result<Vec<(String, Vec<String>)>, String> {
     use crate::worker::runners::ChatModel;
     let config = crate::worker::config::WorkerConfig::from_env().map_err(|e| e.message)?;
-    let chat = crate::worker::claude::ClaudeChat::new(&config.claude_model, "low");
+    let chat = config.api_chat("low").map_err(|e| e.message)?;
     let body = format!("이미 쓰는 태그: {}\n메모:\n{}", if existing.is_empty() { "없음".into() } else { existing.join(", ") }, lines.join("\n"));
     let schema = json!({"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}}},"required":["id","tags"]}}},"required":["items"]});
     let raw = chat.chat_json(vec![json!({"role":"system","content":TAG_SYSTEM}), json!({"role":"user","content":body})], &schema).map_err(|e| e.message)?;

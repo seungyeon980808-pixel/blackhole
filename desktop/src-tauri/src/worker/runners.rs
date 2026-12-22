@@ -43,9 +43,21 @@ pub struct KordocCli {
     pub binary: PathBuf,
 }
 
+impl KordocCli {
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.binary);
+        // Finder launches may omit Node's install directory from the GUI process PATH.
+        if cfg!(target_os = "macos") {
+            let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
+            command.env("PATH", format!("{path}:/opt/homebrew/bin:/usr/local/bin"));
+        }
+        command
+    }
+}
+
 impl DocumentReader for KordocCli {
     fn reader_name(&self) -> String {
-        let version = Command::new(&self.binary)
+        let version = self.command()
             .arg("--version")
             .output()
             .ok()
@@ -55,7 +67,7 @@ impl DocumentReader for KordocCli {
     }
 
     fn read(&self, path: &Path) -> Result<String, WorkerError> {
-        let output = Command::new(&self.binary)
+        let output = self.command()
             .arg(path)
             .output()
             .map_err(|error| match error.kind() {

@@ -184,3 +184,42 @@ describe("questions in the chat", () => {
     expect(app!.state.chat.some((m) => m.who === "me" && m.text === "내일 3시에 알려줘")).toBe(true);
   });
 });
+
+describe("desktop navigation and feedback", () => {
+  it("keeps Today visible, restores auto width, and preserves a typed task", async () => {
+    localStorage.setItem("bh-panel-w","390");
+    const root = await mount(mac(), 1500);
+    app!.setView("day");
+    const click = (sel:string) => root.querySelector<HTMLButtonElement>(sel)!.click();
+    const draft = root.querySelector<HTMLInputElement>(".task-entry input")!;
+    draft.value = "메모 초안";
+    draft.dispatchEvent(new Event("input",{bubbles:true}));
+    click("[data-more]");
+    expect(root.querySelector("#bhMore")!.hasAttribute("hidden")).toBe(false);
+    click("[data-rebalance]");
+    expect(root.style.getPropertyValue("--panel-w")).toBe("315px");
+    expect(localStorage.getItem("bh-panel-w")).toBeNull();
+    expect(root.querySelector<HTMLInputElement>(".task-entry input")!.value).toBe(draft.value);
+    expect(root.querySelector(".today[data-nav]")!.hasAttribute("hidden")).toBe(false);
+    expect(root.querySelector(".task-deadline")!.textContent).toContain("까지");
+  });
+  it("a stored key is unverified until the user checks, errors stay visible on reopening",async()=>{
+    let fail = false;
+    const root = await mount(mac({checkClaude:async()=>{if(fail) throw new Error("인증 오류"); return "연결됨";}}));
+    const click = (sel:string) => root.querySelector<HTMLButtonElement>(sel)!.click();
+    const label = root.querySelector<HTMLElement>("[data-service]")!;
+    expect(label.textContent).toContain("키 저장됨");
+    click("[data-service]");
+    click('[data-claude="check"]');
+    await Promise.resolve();
+    expect(label.dataset.state).toBe("ok");
+    fail = true;
+    click('[data-claude="check"]');
+    await Promise.resolve();
+    expect(label.dataset.state).toBe("warn");
+    click("[data-settings]");
+    click("[data-more]");
+    click("[data-ai-settings]");
+    expect(root.querySelector(".ai-info[role=status]")?.textContent).toContain("인증 오류");
+  });
+});
