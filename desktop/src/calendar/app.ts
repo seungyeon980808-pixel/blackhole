@@ -19,7 +19,7 @@ import {
   liveEvents,
 } from "./store";
 import { focusView } from "./views/focus";
-import { EFFORTS, effortOf, hourPieces, phoneToday, priorityView, todayView, type TodayOpts } from "./views/today";
+import { EFFORTS, effortOf, hourPieces, isUrgent, phoneToday, priorityView, rowBox, todayView, type TodayOpts } from "./views/today";
 import { checksBar, dictationFixes, duplicates, ICON, linkIcon, memoList, memoRows, resultCard, tipHTML, type Ctx, type ThemeView, type ViewName } from "./views/common";
 import { detailHTML } from "./views/detail";
 import { cleanTag, isClassTag, liveNotes, ruleTags, tagsOf, untaggedLines } from "./tags";
@@ -447,11 +447,17 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     mainObserver?.disconnect();
     const main = root.querySelector<HTMLElement>("#bhMain");
     if (main && typeof ResizeObserver !== "undefined") {
-      mainObserver = new ResizeObserver(() => fcHost.resize());
+      mainObserver = new ResizeObserver(() => { fcHost.resize(); if (dayFits() !== today.even) render(); });
       mainObserver.observe(main);
     }
   }
   let mainObserver: ResizeObserver | undefined;
+  /** Equal hours whenever the most crowded one still shows its words (25px a box); else the rows follow what they hold. */
+  function dayFits(): boolean | undefined {
+    const grid = root.querySelector<HTMLElement>(".dtgw > .dtg");
+    if (!grid || grid.querySelector(".newev, .ghost, .drag")) return today.even;
+    return (grid.parentElement!.clientHeight - 38) / grid.dataset.w!.split(",").length / Number(grid.dataset.crowd) >= 25;
+  }
 
   /** The chat panel is on the right when the window is wide enough and the user did not fold it. */
   /** Room for the panel beside a calendar of at least CONTENT_MIN. */
@@ -466,9 +472,17 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
 
   /** Opens (id) or closes (null) the 상세 편집 panel; a folded chat panel's room opens and closes with it. */
   let compactAt: DOMRect | null = null;
+  /** One row of the panel is open at a time (「언제」, 「알림」 …). */
+  function openDetailRow(key: string | null): void {
+    for (const k of [...openFolds]) if (k.startsWith("d:")) openFolds.delete(k);
+    if (key) openFolds.add(`d:${key}`);
+  }
   function setDetail(id: string | null): void {
     if (!id) compactAt = null;
-    if (id !== detailId) detailMonth = null;
+    if (id !== detailId) {
+      detailMonth = null;
+      openDetailRow(null);
+    }
     detailId = id;
     if (sideCapable && !sidePref && !focusedDay) relayout();
     else renderDetail();
@@ -843,7 +857,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     const title = root.querySelector<HTMLElement>("#bhTitle");
     if (title) title.textContent = head.title;
     const nowEl = root.querySelector<HTMLElement>("#bhNowLine");
-    if (nowEl) nowEl.textContent = nowLine(c);
+    if (nowEl) nowEl.textContent = view === "day" && !focusedDay && ymd(cur) === c.today && !adapter.recordAction ? "" : nowLine(c);
     const sum = root.querySelector<HTMLElement>("#bhSum");
     if (sum) sum.textContent = head.summary ?? "";
     root.querySelectorAll<HTMLButtonElement>("[data-v]").forEach((b) => {
@@ -881,6 +895,10 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       const focusScroll = main.querySelector(".focus-view")?.scrollTop;
       const focused = main.querySelector<HTMLElement>(".focus-view :focus")?.dataset;
       main.innerHTML = custom;
+      if (view === "day" && !phone && !focusedDay && dayFits() !== today.even) {
+        today.even = !today.even;
+        main.innerHTML = todayView(c, today, t.fd, side ? "" : checksBar(c, t.fd));
+      }
       if (focusedDay) {
         if (focused && here === lastRendered) {
           const key = focused.ev ? "ev" : focused.tdone ? "tdone" : "focusDay";
@@ -996,10 +1014,26 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       return;
     }
     const switched = el.dataset.id !== x.id;
-    const typing = el.dataset.id === x.id && el.contains(document.activeElement) && document.activeElement?.matches("input, textarea");
-    if (!typing) {
+    const at = document.activeElement as HTMLInputElement | null;
+    const inField = el.dataset.id === x.id && el.contains(at) && !!at?.matches("input, textarea");
+    // A box that adds to a list and was just emptied: the list is drawn anew and the cursor goes back in.
+    const adder = inField && !at!.value ? ['[data-df="link"]', '[data-df="tag"]', "[data-subadd]"].find((k) => at!.matches(k)) : undefined;
+    const typing = inField && !adder;
+    const html = detailHTML(ctx(), x.id, theme().fd, detailMonth ?? undefined, ymd(clock()), root.classList.contains("side") && !(x.kind === "event" && compactAt));
+    if (typing) {
+      // The field keeps its cursor; only the one-line summaries follow what was saved.
+      const fresh = document.createElement("template");
+      fresh.innerHTML = html;
+      el.querySelectorAll<HTMLElement>(".dl[data-dk]").forEach((row) => {
+        const now = fresh.content.querySelector<HTMLElement>(`.dl[data-dk="${row.dataset.dk}"]`);
+        if (!now) return;
+        row.classList.toggle("empty", now.classList.contains("empty"));
+        row.querySelector(".dv")!.innerHTML = now.querySelector(".dv")!.innerHTML;
+      });
+    } else {
       const scroll = el.querySelector(".dbody")?.scrollTop ?? 0;
-      el.innerHTML = detailHTML(ctx(), x.id, theme().fd, detailMonth ?? undefined, ymd(clock()), root.classList.contains("side"));
+      el.innerHTML = html;
+      if (adder) el.querySelector<HTMLElement>(adder)?.focus({ preventScroll: true });
       el.querySelector(".dbody")!.scrollTop = el.dataset.id === x.id ? scroll : 0;
     }
     el.dataset.id = x.id;
@@ -1025,8 +1059,15 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       el.style.top = `${Math.max(8, Math.min(anchor.top - base.top, base.height - height - 8))}px`;
       el.style.right = `${Math.max(8, base.width - width - (left + width < base.width ? left : Math.max(8, anchor.left - base.left - width - 10)))}px`;
     }
+    el.style.maxHeight = "";
+    if (anchor) {
+      el.style.height = "auto";
+      el.style.maxHeight = `${base.height - 16}px`;
+    }
     const opening = el.hidden;
     el.hidden = false;
+    // As tall as its rows: an opened row that would pass the window's edge lifts the window up.
+    if (anchor) el.style.top = `${Math.max(8, Math.min(parseFloat(el.style.top), base.height - el.offsetHeight - 8))}px`;
     if (opening) reveal(el, "translateX(10px)", 180);
     else if (switched) reveal(el.querySelector(".dbody"), "translateY(5px)", 140);
   }
@@ -2867,11 +2908,10 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     if (!grid || !ly) return;
     const S = Number(grid.dataset.s);
     const E = Number(grid.dataset.e);
-    const rows = (E - S) / 60;
     const p = hourPieces(a, b, S, E)[0];
     if (!p) return;
     ly.querySelector(".newev")?.remove();
-    ly.insertAdjacentHTML("beforeend", `<div class="newev" style="top:${(p.row / rows) * 100}%;height:${100 / rows}%;left:${Math.min(p.x0, 0.5) * 100}%;width:max(50%, ${(p.x1 - p.x0) * 100}%)"><input placeholder="${hm(a)}–${hm(b)} 대화창처럼 쓰기 · Enter" aria-label="새 일정 이름" data-newev="${day}|${a}|${b}"></div>`);
+    ly.insertAdjacentHTML("beforeend", `<div class="newev" style="top:${rowBox(gridW(grid), p.row).top}%;height:${rowBox(gridW(grid), p.row).height}%;left:${Math.min(p.x0, 0.5) * 100}%;width:max(50%, ${(p.x1 - p.x0) * 100}%)"><input placeholder="${hm(a)}–${hm(b)} 대화창처럼 쓰기 · Enter" aria-label="새 일정 이름" data-newev="${day}|${a}|${b}"></div>`);
     ly.querySelector<HTMLInputElement>(".newev input")?.focus();
   }
 
@@ -3656,6 +3696,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     // From the 상세 편집 panel ("d"): the new entry opens there, its day ready to set.
     if (msgId === "d") {
       detailId = made.id;
+      if (x.kind === "note") openDetailRow("when");
       void act(() => undefined).then(() => root.querySelector<HTMLInputElement>('#bhDetail [data-df="when"]')?.focus());
       return;
     }
@@ -3924,6 +3965,8 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
   const onClick = (ev: MouseEvent) => {
     const t = ev.target as HTMLElement;
     const q = <T extends HTMLElement = HTMLElement>(sel: string) => t.closest<T>(sel);
+    const dots = root.querySelector<HTMLDetailsElement>("#bhDetail .dmenu[open]");
+    if (dots && !dots.contains(t)) dots.open = false;
     const now = clock();
     const trigger = q<HTMLButtonElement>("[data-choices]");
     if (trigger) {
@@ -3977,10 +4020,6 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       return bulkAction(q("[data-bulk]")!.dataset.bulk!, id ? collect([id]) : chosen());
     }
     if (q("[data-late]")) return bulkEdit(s.tasks.filter(x => !x.gone && !x.done && !x.noDue && x.due < ymd(clock())));
-    if (q("[data-expand-detail]")) {
-      compactAt = null;
-      return renderDetail();
-    }
     if (q("[data-fast-rem]") && detailId) {
       const entry = findEntry(s, detailId);
       if (!entry || (entry.kind !== "event" && entry.kind !== "task")) return;
@@ -4084,6 +4123,20 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
       return retime(detailId, q("#bhDetail [data-dday]")!.dataset.dday!, false, "", "옮김");
     }
     // 「날짜 고르기 ▾」: the month opens only when asked (11-02 시안 11), and stays as it was for the next one.
+    // One line → its fields (only that line); 「＋ …」 opens a line that has nothing yet.
+    if (q("#bhDetail .dl > summary") || q("#bhDetail [data-dadd]")) {
+      ev.preventDefault();
+      const panel = root.querySelector<HTMLElement>("#bhDetail")!;
+      const add = q("[data-dadd]")?.dataset.dadd;
+      const key = add ?? q(".dl")!.dataset.dk!;
+      if (panel.contains(document.activeElement)) (document.activeElement as HTMLElement).blur(); // saves the field
+      openDetailRow(openFolds.has(`d:${key}`) ? null : key);
+      renderDetail();
+      const row = `.dl[data-dk="${key}"]`;
+      panel.querySelector<HTMLElement>(add ? `${row} :is(input, .dx button)` : `${row} > summary`)?.focus({ preventScroll: true });
+      if (openFolds.has(`d:${key}`)) panel.querySelector(row)?.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
     if (q("#bhDetail [data-dcal]")) {
       if (openFolds.has("dcal")) openFolds.delete("dcal");
       else openFolds.add("dcal");
@@ -4666,6 +4719,14 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
 
   const onKey = (e: KeyboardEvent) => {
     const el = e.target as HTMLElement;
+    const dots = e.key === "Escape" ? root.querySelector<HTMLDetailsElement>("#bhDetail .dmenu[open]") : null;
+    if (dots) {
+      // The ⋯ of the 편집 창 closes first; the window stays.
+      e.preventDefault();
+      e.stopPropagation();
+      dots.open = false;
+      return dots.querySelector("summary")!.focus();
+    }
     if (e.key === "Escape" && root.querySelector("#bhMore:not([hidden])")) {
       e.stopPropagation();
       setMore(false);
@@ -4855,6 +4916,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     if (el instanceof HTMLInputElement && el.dataset.subadd) {
       const id = el.dataset.subadd;
       const v = el.value;
+      el.value = ""; // the list (also in the 편집 창) is drawn anew with the step in it
       if (v.trim()) userAction({ type: "addSub", ref: id, title: v.trim() }, false);
       void act(() => undefined).then(() => root.querySelector<HTMLInputElement>(`[data-subadd="${id}"]`)?.focus());
       return;
@@ -5400,13 +5462,16 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
    * All in 5-minute steps, with pointer events (the Mac app's web view does not pass the browser's drag
    * and drop of page elements reliably).
    */
+  const gridW = (grid: HTMLElement) => grid.dataset.w!.split(",").map(Number);
   const gridAt = (grid: HTMLElement, x: number, y: number): number | null => {
     const ly = grid.querySelector<HTMLElement>(".dly");
     if (!ly) return null;
     const r = ly.getBoundingClientRect();
     const S = Number(grid.dataset.s);
-    const rows = (Number(grid.dataset.e) - S) / 60;
-    const row = Math.floor((y - r.top) / (r.height / rows));
+    const w = gridW(grid);
+    const rows = w.length;
+    const at = ((y - r.top) / r.height) * 100;
+    const row = at < 0 ? -1 : w.findIndex((_, i) => { const b = rowBox(w, i); return at < b.top + b.height; });
     if (row < 0 || row >= rows || x < r.left - 4 || x > r.right + 4) return null;
     const f = Math.max(0, Math.min(1, (x - r.left) / r.width));
     return S + row * 60 + Math.round((f * 60) / 5) * 5;
@@ -5428,9 +5493,9 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     ly.dataset.preview = key;
     const S = Number(grid.dataset.s);
     const E = Number(grid.dataset.e);
-    const rows = (E - S) / 60;
+    const w = gridW(grid);
     ly.querySelectorAll(".ghost").forEach((g) => g.remove());
-    ly.insertAdjacentHTML("beforeend", hourPieces(a, b, S, E).map((p) => `<div class="sg ghost${hover ? " ready" : ""}" aria-hidden="true" style="top:calc(${(p.row / rows) * 100}% + 2px);height:calc(${100 / rows}% - 4px);left:calc(${p.x0 * 100}% + 1px);width:calc(${(p.x1 - p.x0) * 100}% - 2px)"></div>`).join(""));
+    ly.insertAdjacentHTML("beforeend", hourPieces(a, b, S, E).map((p) => `<div class="sg ghost${hover ? " ready" : ""}" aria-hidden="true" style="top:calc(${rowBox(w, p.row).top}% + 1.5px);height:calc(${rowBox(w, p.row).height}% - 3px);left:calc(${p.x0 * 100}% + 1px);width:calc(${(p.x1 - p.x0) * 100}% - 2px)"></div>`).join(""));
   };
   const clearGhost = () => {
     cue.remove();
@@ -5695,6 +5760,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
         const group = (t: Task) => t.noDue ? 2 : t.due > ymd(cur) ? 1 : 0;
         const list = collect([...root.querySelectorAll<HTMLElement>(".tl [data-task]")].map(el => el.dataset.task!)).filter((x): x is Task => x.kind === "task");
         const moving = list.find(t => t.id === d0.id), target = list.find(t => t.id === onto.dataset.task);
+        if (moving && target && [moving, target].some((t) => !group(t) && isUrgent(t, clock(), s))) return toast("급한 일은 급한 순서로 늘 위에 있어요");
         if (!moving || !target || group(moving) !== group(target)) return toast("같은 기한 그룹 안에서만 순서를 바꿀 수 있어요");
         const rows = list.filter(t => t !== moving && group(t) === group(target));
         rows.splice(rows.indexOf(target) + Number(pos === "below"), 0, moving);
@@ -5845,7 +5911,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
     tipTimer = window.setTimeout(() => {
       const tip = root.querySelector<HTMLElement>("#bhTip");
       const html = tipHTML(ctx(), id, theme().fd);
-      if (!tip || !html || tipFor !== id || !el.isConnected) return;
+      if (!tip || !html || tipFor !== id || !el.isConnected || settingsOpen) return;
       const rename = "더블클릭 또는 F2로 제목 수정";
       const hint = el.matches("[data-evbox]") ? `${rename} · 끌어서 이동 · 오른쪽 끝으로 길이 조절` :
         el.matches(".tl .task[data-task]") ? `${rename} · 하루표로 끌어 작업 시간 지정 · 다른 할 일과 묶기` :
@@ -6061,7 +6127,7 @@ export async function mountBlackhole(root: HTMLElement, adapter: BlackholeAdapte
         if (cmd && e.code === "KeyV" && copied.length) return go(pasteSelection);
         if (!cmd && e.code === "KeyN") return go(() => newEventDialog());
         if (!cmd && (e.key === "?" || (e.shiftKey && e.code === "Slash"))) return go(() => commands(true));
-        if (!cmd && !t.closest?.("button,[role=checkbox],a") && chosen().length) {
+        if (!cmd && !t.closest?.("button,summary,[role=checkbox],a") && chosen().length) {
           if (e.code === "Space") return go(preview);
           if (e.key === "Enter" && !e.defaultPrevented && !t.closest?.("[data-ev]")) return go(() => setDetail(chosen()[0].id));
           if (e.key === "Delete" || e.key === "Backspace") return go(() => bulkAction("del"));

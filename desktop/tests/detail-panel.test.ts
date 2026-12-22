@@ -50,6 +50,7 @@ describe("상세 편집 패널", () => {
     expect(e.reminders).toEqual(["2026-10-28T12:50"]);
     root.querySelector<HTMLElement>('#bhDetail [data-dstar="2"]')!.click();
     expect(e.star).toBe(2);
+    root.querySelector<HTMLElement>('#bhDetail [data-dadd="area"]')!.click();
     root.querySelector<HTMLElement>('#bhDetail [data-darea="personal"]')!.click();
     expect(e.area).toBe("personal");
     undo();
@@ -116,11 +117,11 @@ describe("상세 편집 패널", () => {
     const panel = root.querySelector<HTMLElement>("#bhDetail")!;
     const e = app!.state.events.find((x) => x.id === "e1")!;
     const click = (sel: string) => panel.querySelector<HTMLElement>(sel)!.click();
-    expect(panel.querySelector(".pnow b")!.textContent).toContain("13:20–14:05");
+    expect(panel.querySelector('[data-dk="when"] .dv b')!.textContent).toContain("13:20–14:05");
     click('[data-dday="2026-10-29"]');
     expect(e.date).toBe("2026-10-29");
     // 11-02 시안 11: one line on top (D-n · 길이).
-    expect(panel.querySelector(".pnow small")!.textContent).toBe("오늘 · 45분");
+    expect(panel.querySelector('[data-dk="when"] .dv small')!.textContent).toBe("오늘 · 45분");
     // A 교시 for an appointment is the whole lesson (this school: 3교시 10:40–11:25), from the one 「교시 ▾」.
     const pick = (v: string) => {
       const sel = root.querySelector<HTMLSelectElement>("#bhDetail [data-dtimesel]")!;
@@ -151,7 +152,7 @@ describe("상세 편집 패널", () => {
     root.querySelector<HTMLElement>('.tl [data-ev="t1"] .tn')!.click();
     const panel = root.querySelector<HTMLElement>("#bhDetail")!;
     const t = app!.state.tasks.find((x) => x.id === "t1")!;
-    expect(panel.querySelector(".pnow b")!.textContent).toContain("16:00까지");
+    expect(panel.querySelector('[data-dk="when"] .dv b')!.textContent).toContain("16:00까지");
     const sel = panel.querySelector<HTMLSelectElement>("[data-dtimesel]")!;
     sel.value = "13:20-14:05";
     sel.dispatchEvent(new Event("change", { bubbles: true }));
@@ -159,12 +160,12 @@ describe("상세 편집 패널", () => {
     panel.querySelector<HTMLElement>("[data-dnodue]")!.click();
     expect([t.noDue, t.dueTime]).toEqual([true, null]);
     await tick();
-    expect(root.querySelector("#bhDetail .pnow b")!.textContent).toBe("날짜 없음");
+    expect(root.querySelector('#bhDetail [data-dk="when"] .dv b')!.textContent).toBe("날짜 없음");
     root.querySelector<HTMLElement>('#bhDetail [data-dday="2026-10-30"]')!.click();
     expect([t.noDue, t.due]).toEqual([false, "2026-10-30"]);
   });
 
-  it("끝냄은 제목 옆 체크 상자(창은 그대로), 닫기는 아래 「닫기」 단추", async () => {
+  it("끝냄은 제목 옆 체크 상자(창은 그대로), 닫기는 왼쪽 위 단추 하나", async () => {
     const root = await mount();
     root.querySelector<HTMLElement>('.tl [data-ev="t1"] .tn')!.click();
     const t = app!.state.tasks.find((x) => x.id === "t1")!;
@@ -174,9 +175,78 @@ describe("상세 편집 패널", () => {
     expect(t.done).toBe(true);
     expect(root.querySelector<HTMLElement>("#bhDetail")!.hidden).toBe(false);
     expect(root.querySelector("#bhDetail .dchk")!.getAttribute("aria-checked")).toBe("true");
-    root.querySelector<HTMLElement>("#bhDetail .dacts .dclose2")!.click();
+    root.querySelector<HTMLElement>("#bhDetail .dback")!.click();
     await tick();
     expect(root.querySelector<HTMLElement>("#bhDetail")!.hidden).toBe(true);
+  });
+});
+
+describe("편집 창은 한 줄 요약부터 (12-22)", () => {
+  const $ = (root: Element, sel: string) => root.querySelector<HTMLElement>(`#bhDetail ${sel}`);
+  const enter = (el: HTMLInputElement, v: string) => {
+    el.value = v;
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  };
+
+  it("처음엔 모두 접혀 있고, 한 줄을 열면 다른 줄은 닫히며, 저장해도 열린 채 남는다", async () => {
+    const root = await mount();
+    root.querySelector<HTMLElement>('.dtg [data-ev="e1"]')!.click();
+    expect(root.querySelectorAll("#bhDetail .dl[open]")).toHaveLength(0);
+    $(root, '[data-dk="when"] > summary')!.click();
+    $(root, '[data-dday="2026-10-29"]')!.click();
+    await tick();
+    expect($(root, '[data-dk="when"]')!.hasAttribute("open")).toBe(true);
+    $(root, '[data-dk="rem"] > summary')!.click();
+    $(root, '[data-fast-rem="10"]')!.click();
+    await tick();
+    expect([...root.querySelectorAll<HTMLElement>("#bhDetail .dl[open]")].map((x) => x.dataset.dk)).toEqual(["rem"]);
+    expect($(root, '[data-dk="rem"] .dv')!.textContent).toBe("10분 전");
+    $(root, "[data-dclose]")!.click();
+    root.querySelector<HTMLElement>('.tl [data-ev="t1"] .tn')!.click();
+    expect(root.querySelectorAll("#bhDetail .dl[open]")).toHaveLength(0);
+  });
+
+  it("빈 항목은 「＋」로 열어 바로 쓰고, 입력칸에 커서가 있어도 줄의 글자가 바뀐다", async () => {
+    const root = await mount();
+    root.querySelector<HTMLElement>('.dtg [data-ev="e1"]')!.click();
+    expect($(root, '[data-df="short"]')).toBeNull();
+    $(root, '[data-dadd="short"]')!.click();
+    const box = $(root, '[data-df="short"]') as HTMLInputElement;
+    expect(document.activeElement).toBe(box);
+    enter(box, "협의");
+    await tick();
+    expect(document.activeElement).toBe(box);
+    expect($(root, '[data-dk="short"] .dv')!.textContent).toBe("협의");
+  });
+
+  it("줄에 커서를 두고 누른 Enter·Delete는 일정 자체를 여닫거나 지우지 않고, 하위 단계는 쓰는 대로 목록에 올라온다", async () => {
+    const root = await mount();
+    root.querySelector<HTMLElement>('.tl [data-ev="t1"] .tn')!.click();
+    const row = $(root, '[data-dk="when"] > summary')!;
+    row.focus();
+    for (const key of ["Enter", "Delete"]) {
+      const e = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      row.dispatchEvent(e);
+      expect(e.defaultPrevented).toBe(false);
+    }
+    expect(app!.state.tasks[0].gone).toBeFalsy();
+    const add = $(root, "[data-subadd]") as HTMLInputElement;
+    add.focus();
+    enter(add, "인쇄");
+    await tick();
+    expect([...root.querySelectorAll("#bhDetail .dsub .st")].map((x) => x.textContent)).toEqual(["명단", "결재", "인쇄"]);
+    expect(document.activeElement).toBe($(root, "[data-subadd]"));
+  });
+
+  it("⋯에 날짜 옮기기·루틴으로·복제·지우기가 있고 Esc는 메뉴부터 닫는다", async () => {
+    const root = await mount();
+    root.querySelector<HTMLElement>('.dtg [data-ev="e1"]')!.click();
+    const menu = $(root, ".dmenu") as HTMLDetailsElement;
+    expect([...menu.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["날짜 옮기기", "루틴으로", "복제", "지우기"]);
+    menu.open = true;
+    menu.querySelector("summary")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(menu.open).toBe(false);
+    expect(root.querySelector<HTMLElement>("#bhDetail")!.hidden).toBe(false);
   });
 });
 

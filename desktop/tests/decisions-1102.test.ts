@@ -264,6 +264,7 @@ describe("11-02 시안 15: 학교 · 외부 · 개인 색", () => {
     const ev = app!.state.events.find((e) => e.title.includes("학부모 상담"))!;
     expect(root.querySelector(`.dtg [data-ev="${ev.id}"]`)!.classList.contains(`k-${ev.area}`)).toBe(true);
     root.querySelector<HTMLElement>(`.dtg [data-ev="${ev.id}"]`)!.click();
+    root.querySelector<HTMLElement>('#bhDetail [data-dadd="area"]')!.click();
     root.querySelector<HTMLElement>('#bhDetail [data-darea="outside"]')!.click();
     expect(ev.area).toBe("outside");
     await new Promise((r) => setTimeout(r, 0));

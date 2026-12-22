@@ -5,7 +5,7 @@ import { mountBlackhole, type BlackholeApp } from "../src/calendar/app";
 import type { BlackholeAdapter } from "../src/calendar/adapter";
 import { memoryAdapter } from "../src/calendar/memory-adapter";
 import { emptyState, sharedFrom, type CalendarState, type Routine } from "../src/calendar/model";
-import { schoolSlots, isUrgent, orderedTasks, routineOn, streak, urgency } from "../src/calendar/views/today";
+import { schoolSlots, isUrgent, orderedTasks, routineOn, rowBox, streak, urgency } from "../src/calendar/views/today";
 
 const NOW = new Date(2026, 9, 27, 10, 40); // 화요일
 let app: BlackholeApp | null = null;
@@ -34,6 +34,78 @@ async function mount(st: CalendarState, extra: Partial<BlackholeAdapter> = {}): 
   app.setView("day", "2026-10-27");
   return root;
 }
+
+describe("일 보기 다듬기 (12-22)", () => {
+  it("끌어 바꾼 순서는 지키되 급한 일은 늘 위에, 「나중」은 끈 순서대로", () => {
+    const s = base();
+    const t = (id: string, due: string, manualRank?: number) => ({ ...b, id, kind: "task" as const, title: id, due, dueTime: null, done: false, reminders: [], subs: [], effort: 10, manualRank });
+    s.tasks = [t("뒤", "2026-10-27", 1), t("앞", "2026-10-27", 0), t("밀림", "2026-10-26"), t("새것", "2026-10-27"), t("나중2", "2026-11-20", 1), t("나중1", "2026-11-25", 0)];
+    const o = orderedTasks(s, "2026-10-27", NOW);
+    expect(o.today.map((x) => x.id)).toEqual(["밀림", "앞", "뒤", "새것"]);
+    expect(o.later.map((x) => x.id)).toEqual(["나중1", "나중2"]);
+  });
+
+  it("줄마다의 높이: 합은 100%, 겹친 줄만 높고 겹치지 않는 상자는 줄 전체를 씀", async () => {
+    const w = [0.76, 1, 1.76];
+    expect(rowBox(w, 0).top).toBe(0);
+    expect(rowBox(w, 2).top + rowBox(w, 2).height).toBeCloseTo(100);
+    const s = base(); // 대의원회 13:40–14:30
+    s.events.push({ ...b, id: "e2", kind: "event", title: "교과협의회", date: "2026-10-27", start: "14:15", end: "15:00", provisional: false, reminders: [] });
+    const root = await mount(s);
+    const got = root.querySelector<HTMLElement>(".dtg")!.dataset.w!.split(",").map(Number);
+    expect(got[14 - 7]).toBeGreaterThan(got[13 - 7]);
+    expect(got[17 - 7]).toBeLessThan(1);
+    const [at13, at14] = [...root.querySelectorAll<HTMLElement>('.dtg [data-evbox="e1"]')].map((x) => parseFloat(/height:calc\(([\d.]+)%/.exec(x.getAttribute("style")!)![1]));
+    expect(at13).toBeCloseTo(rowBox(got, 13 - 7).height);
+    expect(at14).toBeCloseTo(rowBox(got, 14 - 7).height / 2);
+  });
+
+  it("표가 넉넉하면 모든 시간이 같은 높이, 낮은 창에서만 겹친 줄을 높임", async () => {
+    const s = base();
+    s.events.push({ ...b, id: "e2", kind: "event", title: "교과협의회", date: "2026-10-27", start: "14:15", end: "15:00", provisional: false, reminders: [] });
+    let tall = 800;
+    const own = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")!;
+    Object.defineProperty(Element.prototype, "clientHeight", { configurable: true, get() { return (this as Element).matches(".dtgw") ? tall : 0; } });
+    try {
+      const root = await mount(s);
+      const w = () => new Set(root.querySelector<HTMLElement>(".dtg")!.dataset.w!.split(",")).size;
+      expect(w()).toBe(1);
+      tall = 380;
+      app!.setView("day", "2026-10-27");
+      expect(w()).toBeGreaterThan(1);
+    } finally {
+      Object.defineProperty(Element.prototype, "clientHeight", own);
+    }
+  });
+
+  it("다음은 하루표 머리 한 곳, 할 일 마감도 셈; 맨 위 줄은 다른 날을 볼 때만", async () => {
+    const root = await mount(base());
+    expect(root.querySelector(".day-next")!.textContent).toBe("다음 13:40 대의원회 3시간 후");
+    expect(root.querySelector("#bhNowLine")!.textContent).toBe("");
+    expect(root.querySelectorAll(".ev-count").length).toBe(0);
+    app!.setView("day", "2026-10-28");
+    expect(root.querySelector(".day-next")).toBeNull();
+    expect(root.querySelector("#bhNowLine")!.textContent).toContain("다음 13:40 대의원회");
+    const s = base();
+    s.events = [];
+    expect((await mount(s)).querySelector(".day-next")!.textContent).toContain("15:00 출제 원안 제출 마감");
+  });
+
+  it("설정이 열려 있으면 뒤쪽 할 일의 설명 풍선이 안 뜸", async () => {
+    const root = await mount(base());
+    const wait = () => new Promise((r) => setTimeout(r, 190));
+    await wait(); // the first draw is followed by one more
+    const over = () => root.querySelector('.tl [data-task="t1"] .tn')!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    over();
+    await wait();
+    expect(root.querySelector<HTMLElement>("#bhTip")!.hidden).toBe(false);
+    root.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    root.querySelector<HTMLButtonElement>("[data-school-settings]")!.click();
+    over();
+    await wait();
+    expect(root.querySelector<HTMLElement>("#bhTip")!.hidden).toBe(true);
+  });
+});
 
 describe("order and numbers", () => {
   it("급함 = 걸리는 시간 대비 남은 근무 시간 (11-02) → star → earliest; 「나중」 after; deadlines are the 「남은 시간」 word, not marks on the table", async () => {

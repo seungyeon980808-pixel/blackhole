@@ -1,6 +1,7 @@
 // 레이아웃 검사 (실제 브라우저): 일·주·월 보기 × 창 4가지 × 대화 열림/접힘 × 테마 2가지에서
 //   (a) 창 밖으로 나간 칸 0  (b) 칸끼리 겹침 0  (c) 날짜 줄과 아래 칸의 좌우 끝선 일치(일 보기)
 //   (d) 주 「업무 08–17」·월: 달력이 창 높이를 꽉 채움(정해 둔 아래 여백 말고 빈 공간 0, 달력 안 스크롤 없음)
+//   (f) 하루표 상자의 글자가 잘린 곳 0
 //   (e) 일 보기에서 상세 편집 패널을 연 상태: 창 안, 옆 자리가 있으면 하루의 칸들과 겹침 0
 // 가짜 자료(tests/layout)만 씁니다. 사용: npm run layout  (그림: LAYOUT_OUT=폴더)
 // playwright-core와 Chromium은 이 저장소에 넣지 않습니다: 설치된 것을 PLAYWRIGHT_CORE·CHROMIUM으로 알려 주면 씁니다.
@@ -110,6 +111,10 @@ try {
             if (due && star && box(due).r > box(star).l+1 && box(due).t < box(star).b && box(due).b > box(star).t)
               out.push("할 일 기한과 중요 표시 겹침");
           }
+          // 하루표 상자의 글자가 상자 아래에서 잘리지 않음 (12-22: 작은 창에서 겹친 일정이 14px로 눌리던 것).
+          for (const e of document.querySelectorAll(".dtg .sg")) {
+            if ([...e.children].some((c) => !c.matches(".grip") && c.textContent && box(c).h && box(c).b > box(e).b + 1)) out.push(`하루표 글자 잘림(${e.textContent.trim()})`);
+          }
           const overlap = [];
           for (let i = 0; i < named.length; i++) {
             for (let j = i + 1; j < named.length; j++) {
@@ -175,7 +180,7 @@ try {
           r.overlap.push(...d.filter((x) => x.startsWith("겹침")).map((x) => x.slice(4)));
           if (process.env.LAYOUT_SCREENSHOTS !== "0") await page.screenshot({ path: join(OUT, `${tag}-detail.png`) });
           // 「닫기」를 누르면 화면에서도 사라져 대화 칸이 다시 보여야 함.
-          await page.click("#bhDetail .dclose2");
+          await page.click("#bhDetail .dback");
           await page.waitForTimeout(250);
           if (await page.evaluate(() => getComputedStyle(document.querySelector("#bhDetail")).display !== "none")) r.out.push("상세 패널이 닫아도 보임");
         }

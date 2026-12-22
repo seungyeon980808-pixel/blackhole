@@ -563,12 +563,9 @@ html.phone .bh .content { overflow-y: auto; }
 .bh .dpanel.over { border: 1px solid var(--line, #999); border-radius: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.35); }
 .bh .dpanel .dph { display: flex; align-items: center; gap: 8px; padding: 10px 10px 8px 14px; border-bottom: 1px solid var(--hair, #ddd); flex: none; }
 .bh .dpanel .dph b { font-size: 12px; color: var(--ink2); font-weight: 600; }
-.bh .dpanel .dhint { flex: 1; font-size: 10.5px; color: var(--ink3, #888); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bh .dpanel .dbody { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 9px; }
 .bh .dpanel .d-title { font: inherit; font-size: 16px; font-weight: 700; line-height: 1.35; resize: none; width: 100%; box-sizing: border-box; border: 1px solid transparent; border-radius: 7px; padding: 4px 6px; margin: 0 -6px; background: none; color: var(--ink); outline: 0; }
 .bh .dpanel .d-title:hover, .bh .dpanel .d-title:focus { border-color: var(--line, #999); }
-.bh .dpanel .df { display: grid; grid-template-columns: 52px minmax(0, 1fr); align-items: center; gap: 8px; }
-.bh .dpanel .df.col { grid-template-columns: 1fr; gap: 4px; }
 .bh .dpanel .dl2 { font-size: 11.5px; color: var(--ink3, #888); }
 .bh .dpanel input:not([type=checkbox]), .bh .dpanel textarea[data-df=details] { font: inherit; font-size: 13px; min-width: 0; width: 100%; box-sizing: border-box; padding: 4px 7px; border-radius: 7px; border: 1px solid var(--line, #999); background: var(--x-chip, transparent); color: var(--ink); outline: 0; color-scheme: inherit; }
 .bh .dpanel textarea[data-df=details] { resize: vertical; min-height: 54px; line-height: 1.45; }
@@ -578,9 +575,6 @@ html.phone .bh .content { overflow-y: auto; }
 .bh .dpanel .dseg button { font: inherit; font-size: 12px; padding: 3px 11px; border: 0; background: none; color: var(--ink2); cursor: pointer; }
 .bh .dpanel .dseg button + button { border-left: 1px solid var(--line, #999); }
 .bh .dpanel .dseg button.on { background: var(--x-sel, #ddd); color: var(--ink); font-weight: 700; }
-.bh .dpanel .dstar button { font-size: 14px; padding: 1px 10px; }
-.bh .dpanel .dstar .s1.on { color: #ffcc33; }
-.bh .dpanel .dstar .s2.on { color: #ff4d5e; }
 .bh .dpanel .drem { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .bh .dpanel .drem input { flex: 1 1 120px; }
 .bh .dpanel .dchip { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; padding: 1px 2px 1px 8px; border-radius: 999px; border: 1px solid var(--line, #999); font-variant-numeric: tabular-nums; }
@@ -593,10 +587,6 @@ html.phone .bh .content { overflow-y: auto; }
 .bh .dpanel .dsub .bx { width: 15px; height: 15px; flex: none; display: inline-grid; place-items: center; border: 1.5px solid var(--ink2); border-radius: 4px; font-size: 10px; cursor: pointer; }
 .bh .dpanel .dsrc { font-size: 12px; color: var(--ink2); line-height: 1.5; }
 .bh .dpanel .dsaid { margin-top: 3px; color: var(--ink); overflow-wrap: anywhere; }
-.bh .dpanel .dacts { flex: none; display: flex; gap: 2px; padding: 7px 8px; border-top: 1px solid var(--hair, #ddd); }
-.bh .dpanel .dacts .ib { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; border: 0; background: none; color: var(--ink2); cursor: pointer; padding: 4px 2px; border-radius: 7px; font: inherit; font-size: 10.5px; }
-.bh .dpanel .dacts .ib:hover { background: var(--x-chip, #eee); color: var(--ink); }
-.bh .dpanel .dacts .ib span { white-space: nowrap; }
 .bh .dpanel .dph .ib { border: 0; background: none; color: var(--ink2); cursor: pointer; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 7px; padding: 0; }
 .bh .dpanel .dph .ib:hover { background: var(--x-chip, #eee); color: var(--ink); }
 .bh .dpanel .ib svg { width: 16px; height: 16px; }
@@ -604,7 +594,6 @@ html.phone .bh .content { overflow-y: auto; }
 .bh .inlined { position: absolute; z-index: 70; box-sizing: border-box; font: inherit; font-size: 12.5px; padding: 2px 6px; border-radius: 6px; border: 1.5px solid var(--ink); background: var(--page, #fff); color: var(--ink); outline: 0; box-shadow: 0 6px 18px rgba(0,0,0,.3); }
 .bh .dpanel .dwarn { font-size: 12px; color: var(--ink2); }
 .bh .dpanel .doffer { font-size: 12px; }
-.bh .dpanel .dacts .ib { width: auto; height: auto; }
 .bh .dpanel .subadd, .bh.glass .dpanel .subadd { display: block; width: 100%; margin-top: 2px; border: 0; border-bottom: 1px dashed var(--line, #999); border-radius: 0; background: none; padding: 3px 0; font-size: 12.5px; }
 
 /* 기억 보기(2026-10-28): 날짜별·주제별, 태그는 색 없는 작은 칩, 긴 내용은 한 줄 말줄임 */
@@ -653,11 +642,7 @@ html.phone .bh .content { overflow-y: auto; }
 .bh.doc .chkbtn { border-color: var(--rule, #333); background: transparent; }
 
 /* 날짜·시각 고르기 (상세 편집, 2026-10-29) */
-.bh .dpanel .dpick { gap: 6px; }
-.bh .dpanel .pnow { display: flex; align-items: baseline; gap: 8px; }
-.bh .dpanel .pnow b { font-size: 15px; color: var(--ink); }
 .bh .dpanel .prow { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-.bh .dpanel .prow .pl { width: 30px; font-size: 11px; color: var(--ink2); }
 .bh .dpanel .pk { font: inherit; font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line, #999); background: none; color: var(--ink2); cursor: pointer; }
 .bh .dpanel .pk:hover { color: var(--ink); background: var(--x-chip, #eee); }
 .bh .dpanel .pk.on { background: var(--x-sel, #ddd); color: var(--ink); font-weight: 700; }
@@ -682,9 +667,6 @@ html.phone .bh .content { overflow-y: auto; }
 .bh .dpanel .dchk { flex: none; width: 22px; height: 22px; margin-top: 4px; border-radius: 50%; border: 1.5px solid var(--ink2); background: none; color: var(--ink); cursor: pointer; display: grid; place-items: center; font-size: 13px; padding: 0; }
 .bh .dpanel .dchk:hover { border-color: var(--ink); background: var(--x-chip, #eee); }
 .bh .dpanel .dchk.on { background: var(--x-sel, #ddd); border-color: var(--ink); font-weight: 700; }
-.bh .dpanel .dacts { align-items: center; }
-.bh .dpanel .dacts .dclose2 { flex: none; margin-left: 6px; font: inherit; font-size: 13px; font-weight: 700; padding: 7px 16px; border-radius: 9px; border: 1px solid var(--ink2); background: var(--x-sel, #ddd); color: var(--ink); cursor: pointer; }
-.bh .dpanel .dacts .dclose2:hover { border-color: var(--ink); }
 
 /* 질문 답의 근거: 접힌 한 줄, 펴면 작은 단추 (2026-10-30) */
 .bh .srcs { margin-top: 6px; font-size: 11px; color: var(--ink2); }
@@ -754,8 +736,6 @@ html.phone .bh .content { overflow-y: auto; }
 .bh .tdv .ups .btk.m { background: var(--x-pop, #2b5bd6); padding: 0 4px; border-radius: 3px; line-height: 13px; z-index: 1; }
 .bh .tdv .ups .bdd { position: absolute; transform: translateX(-50%); white-space: nowrap; font-size: 10.5px; line-height: 13px; color: var(--ink3); font-variant-numeric: tabular-nums; cursor: pointer; }
 .bh .tdv .ups .bdd b { color: var(--ink2); font-weight: 700; } .bh .tdv .ups .bdd.soon b { color: var(--ink); }
-.bh .dpanel .d-short { width: 100%; box-sizing: border-box; margin: -2px 0 8px; background: none; border: 0; border-bottom: 1px dashed var(--x-line); color: var(--ink2); font: inherit; font-size: 12.5px; padding: 3px 0; }
-.bh .dpanel .d-short:focus { outline: 0; border-bottom-style: solid; color: var(--ink); }
 .bh .tdv .ups .btk.td { transform: translateX(-100%); margin-left: -2px; }
 .bh .tdv .ups .band { margin-left: 30px; }
 /* 대화가 오른쪽에 있으면 본문 아래에 입력칸이 없어 칸들이 창 끝에 붙었음: 아래 여백 (11-02). */
@@ -767,18 +747,7 @@ html.phone .bh .content { overflow-y: auto; }
 .bh .tdv .dtg .sg.dn .t { text-decoration: line-through; opacity: .6; }
 .bh .tdv .tl .step { cursor: grab; }
 
-/* 상세 창 시안 11 (11-02): 「언제」·「정리」 두 묶음, 위 한 줄 요약, 달력은 「날짜 고르기 ▾」로, 교시는 하나의 ▾, 출처는 접어서. */
-.bh .dpanel .dph .dseg button { font-size: 11.5px; padding: 2px 9px; }
-.bh .dpanel .dshort { display: flex; align-items: center; gap: 6px; margin-top: -4px; font-size: 12px; color: var(--ink3, #888); }
-.bh .dpanel .dshort .d-short { flex: 1; margin: 0; }
-.bh .dpanel .dsec { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 9px; background: var(--x-chip, rgba(127,127,127,.08)); }
-.bh .dpanel .dsec h4 { margin: 0; font-size: 11px; font-weight: 700; letter-spacing: .04em; color: var(--ink3, #888); }
-.bh .dpanel .dsec .pnow { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-.bh .dpanel .dsec .pnow b { font-size: 16px; font-weight: 700; color: var(--ink); }
-.bh .dpanel .dsec .pnow small { font-size: 11.5px; color: var(--ink2); font-variant-numeric: tabular-nums; }
-.bh .dpanel .pk.ghost { background: none; }
-.bh .dpanel .dgrid { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 8px; align-items: center; }
-.bh .dpanel .dgrid .drow .ed-h { flex: 1; }
+/* 상세 창: 교시는 하나의 ▾, 출처는 접어서 (11-02). */
 .bh .dpanel .dper { flex: none; font: inherit; font-size: 12px; color: var(--ink); background: var(--x-chip, #eee); border: 1px solid var(--line, #999); border-radius: 7px; padding: 3px 6px; }
 .bh.glass .dpanel .dper { color-scheme: dark; }
 .bh.glass[data-mode="light"] .dpanel .dper { color-scheme: light; }
@@ -910,3 +879,70 @@ html.phone .bh .ptask .rem, html.phone .bh[data-view="pri"] .quad .mq .prem { wi
 .bh .direct-event footer button { cursor: pointer; }
 .bh.glass[data-mode="dark"] .direct-event { color-scheme: dark; }
 .bh .direct-event [name="lead"]:disabled { opacity: .45; }
+
+/* 12-22: 하루표 줄 높이 = 내용(겹친 줄은 높게, 출퇴근만 있는 줄은 낮게). Mac·휴대폰 공통 */
+.bh .tdv .dtg { grid-template-rows:var(--tpl); min-height:calc(var(--sum) * 34px); }
+html.phone .bh .tdv .quiet-choice { background:none; border:0; color:var(--ink); font:inherit; font-size:14px; font-weight:650; padding:3px 6px; }
+html.phone .bh .tdv .quiet-options { position:fixed; margin:0; padding:4px; background:var(--x-pop,var(--x-pinbg)); color:var(--ink); border:1px solid var(--x-line); border-radius:9px; }
+html.phone .bh .tdv .quiet-options button { display:block; width:100%; background:none; border:0; color:inherit; font-size:14px; padding:9px 12px; text-align:left; }
+html.phone .bh .tdv .dtg .ev-count { display:none; }
+html.phone .bh .tdv .day-next span { color:var(--ink2); }
+
+/* 상세 편집 창 (12-22 시안): 한 줄 요약, 누른 줄만 열림. 빈 항목은 아래 「＋」, 가끔 쓰는 동작은 ⋯ */
+.bh .dpanel .dbody{gap:0;padding:6px 14px 14px}
+.bh .dpanel .dtitle{padding:6px 0 10px}
+.bh .dpanel .d-title{font-size:19px;field-sizing:content;min-height:0}
+.bh .dpanel .dph{padding:9px 10px 9px 12px;justify-content:space-between}
+.bh .dpanel .dback{border:0;background:none;color:var(--ink2);font:inherit;font-size:12.5px;font-weight:600;padding:4px 6px;margin-left:-6px;border-radius:7px;cursor:pointer}
+.bh .dpanel .dback:hover,.bh .dpanel .dmenu>summary:hover{background:var(--x-chip);color:var(--ink)}
+.bh .dpanel .dph .dseg{border:0;background:var(--x-chip);border-radius:8px;padding:2px}
+.bh .dpanel .dph .dseg button{border:0!important;border-radius:6px;padding:3px 11px}
+.bh .dpanel .dmenu{position:relative}
+.bh .dpanel .dmenu>summary{list-style:none;cursor:pointer;width:28px;height:26px;display:grid;place-items:center;border-radius:7px;font-weight:700;color:var(--ink2)}
+.bh .dpanel summary::-webkit-details-marker{display:none}
+.bh .dpanel .dmenu>div{position:absolute;right:0;top:30px;z-index:5;min-width:140px;padding:5px;border-radius:10px;background:var(--x-pop,var(--x-pinbg));border:1px solid var(--x-line);box-shadow:0 8px 25px #06163140}
+.bh .dpanel .dmenu .ib{display:flex!important;flex-direction:row!important;align-items:center;justify-content:flex-start;gap:9px;width:100%!important;height:auto!important;padding:7px 9px;border:0;background:none;color:var(--ink);font:inherit;font-size:13px;border-radius:6px;cursor:pointer}
+.bh .dpanel .dmenu .ib:hover{background:var(--x-chip)}
+.bh .dpanel .dl{border-top:1px solid var(--x-hair)}
+.bh .dpanel .dl>summary,.bh .dpanel .dl.flat{display:grid;grid-template-columns:44px minmax(0,1fr) 12px;gap:10px;align-items:center;min-height:42px;box-sizing:border-box;padding:7px 0;list-style:none}
+.bh .dpanel .dl>summary{cursor:pointer}
+.bh .dpanel .dl>summary:hover{background:var(--x-chip);box-shadow:-8px 0 var(--x-chip),8px 0 var(--x-chip)}
+.bh .dpanel .dl.flat{grid-template-columns:44px minmax(0,1fr)}
+.bh .dpanel .dk{font-size:12px;color:var(--ink2)}
+.bh .dpanel .dv{font-size:14px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
+.bh .dpanel .dv b{font-weight:650}
+.bh .dpanel .dv small{font-size:12px;color:var(--ink2);margin-left:8px}
+.bh .dpanel .dl.empty .dv{color:var(--ink2)}
+.bh .dpanel .dch{width:6px;height:6px;border-right:1.5px solid var(--ink2);border-bottom:1.5px solid var(--ink2);transform:rotate(-45deg)}
+.bh .dpanel .dl[open] .dch{transform:rotate(45deg)}
+.bh .dpanel .dx{display:flex;flex-direction:column;gap:9px;padding:2px 0 14px}
+.bh .dpanel .dx .prow{gap:5px}
+.bh .dpanel .dx .pk{border:0;background:var(--x-chip);border-radius:7px;padding:6px 9px;color:var(--ink)}
+.bh .dpanel .dx .pk.on{background:var(--x-sel);font-weight:700}
+.bh .dpanel .dx input:not([type=checkbox]),.bh .dpanel .dx .dper{height:32px;border-color:var(--x-line)}
+.bh .dpanel .dx .drow{gap:6px}
+.bh .dpanel .dx .ed-h{flex:1}
+.bh .dpanel .dstars{display:flex;gap:4px}
+.bh .dpanel .dstars button{border:0;background:none;font:inherit;font-size:12.5px;color:var(--ink2);padding:4px 8px;border-radius:7px;cursor:pointer;white-space:nowrap}
+.bh .dpanel .dstars button:first-child{margin-left:-8px}
+.bh .dpanel .dstars button.on{background:var(--x-chip);color:var(--ink);font-weight:650}
+.bh .dpanel .dstars button.on:first-child{margin-left:0}
+.bh .dpanel .dl.memo{align-items:start}
+.bh .dpanel .dbody>.dl:has(+.dmore){border-bottom:1px solid var(--x-hair)}
+.bh .dpanel .dl.memo .dk{padding-top:5px}
+.bh .dpanel .dl.memo textarea[data-df=details]{border-color:transparent;background:none;box-shadow:none;padding:4px 7px;margin-left:-8px;width:calc(100% + 8px);min-height:28px;resize:none;field-sizing:content;font-size:14px}
+.bh .dpanel .dl.memo textarea:is(:hover,:focus){border-color:var(--x-line)!important}
+.bh .dpanel .dmore{margin-left:-8px;display:flex;flex-wrap:wrap;gap:4px;padding:10px 0 4px}
+.bh .dpanel .dadd{border:0;background:none;color:var(--ink2);font:inherit;font-size:12.5px;padding:5px 8px;border-radius:7px;cursor:pointer}
+.bh .dpanel .dadd:hover{background:var(--x-chip);color:var(--ink)}
+.bh .dpanel .dsrc{padding-top:8px}
+.bh .dpanel .dfoot{font-size:11.5px;color:var(--ink3);padding-top:4px}
+.bh .dpanel .dacts{flex:none;display:flex;padding:10px 14px;border-top:1px solid var(--x-hair)}
+.bh .dpanel .dok{flex:1;height:34px;border:1px solid var(--x-line);background:var(--x-sel);color:var(--ink);font:inherit;font-size:13px;font-weight:650;border-radius:9px;cursor:pointer}
+.bh .dpanel.compact-edit .dsrc,.bh .dpanel.compact-edit .dfoot{display:none!important}
+.bh .dpanel .dstars .s1.on,.bh .dpanel .dstars .s2.on{color:var(--ink)}
+.bh .dpanel .dx .prow{border:0;padding:0;margin:0}
+.bh:not(.glass) .dpanel .dl>summary{gap:6px}
+.bh:not(.glass) .dpanel .dv{font-size:13px}
+.bh:not(.glass) .dpanel .dv small{font-size:11px;margin-left:6px}
+.bh .dpanel .dl.flat.subs{grid-template-columns:minmax(0,1fr);padding:10px 0}

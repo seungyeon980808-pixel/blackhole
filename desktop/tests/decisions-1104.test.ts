@@ -144,6 +144,7 @@ describe("11-11 시안 19: 링크·파일", () => {
     const root = await mount({ openTarget: async (t: string) => void opened.push(t) });
     app!.setView("day", "2026-11-04");
     root.querySelector<HTMLElement>('.tl .task[data-ev="t1"] .tn')!.click();
+    root.querySelector<HTMLElement>('#bhDetail [data-dadd="link"]')!.click();
     const input = () => root.querySelector<HTMLInputElement>('#bhDetail [data-df="link"]')!;
     input().value = "https://neis.go.kr/x";
     input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));

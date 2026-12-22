@@ -294,3 +294,36 @@ html:not(.phone) .bh.glass :is(.barin .find,.memov .msearch):focus-within {
 @media (forced-colors:active) or (prefers-contrast:more) {
   .bh :is(.find,.msearch):focus-within { outline:2px solid Highlight; outline-offset:1px; }
 }
+
+/* 일 보기 (12-22): 다음 일정 한 곳, 한 줄 할 일 머리. 여백과 간격은 넉넉하게, 낮은 창에서만 바짝 */
+html:not(.phone) .bh .tdv .dtg { min-height:calc(var(--sum) * 28px); }
+/* 강조는 지금 하나만, 손잡이는 가리킬 때만 */
+@media (hover:hover) {
+  html:not(.phone) .bh .tdv .dtg .sg.ev:not(:hover,:focus-visible,.drag) .grip::after { opacity:0; }
+}
+html:not(.phone) .bh .tdv .day-next b { font-weight:inherit; }
+html:not(.phone) .bh .tdv .day-next span { color:var(--ink2); margin-left:4px; }
+html:not(.phone) .bh .nowline:empty { display:none; }
+html:not(.phone) .bh .tdv .tl .ph.one { align-items:center; gap:4px; flex-wrap:nowrap; margin-bottom:10px; }
+html:not(.phone) .bh .tdv .tl .ph.one > b { white-space:nowrap; margin-right:6px; }
+html:not(.phone) .bh .tdv .tl .ph.one .sum { margin:0; flex:1; min-width:0; flex-wrap:nowrap; }
+html:not(.phone) .bh .tdv .tl .ph.one .sum button { white-space:nowrap; }
+html:not(.phone) .bh .tdv .tl .ph.one .sum b { font-size:inherit; color:inherit; font-weight:700; }
+html:not(.phone) .bh .tdv .tl .ph.one [data-show-done] { padding-inline:3px; margin-left:0; }
+html:not(.phone) .bh .tdv .tl .grp { align-items:center; }
+html:not(.phone) .bh .tdv .tl .grp .late-pick { margin:-3px auto -3px 8px; padding:2px 7px; border:0; background:var(--x-chip); font-size:11.5px; font-weight:600; }
+html:not(.phone) .bh .tdv .tl .grp .late-pick:hover { background:var(--x-sel); }
+@media (max-height:720px) {
+  html:not(.phone) .bh .tdv .dtgw { padding-block:4px 8px; }
+  html:not(.phone) .bh .tdv .dtg .sg { padding-top:0; line-height:18px; }
+  html:not(.phone) .bh .tdv .dtg .hrow .hl { font-size:12px; padding-top:2px; }
+  html:not(.phone) .bh .tdv .dtg .sg.ev .ev-count { line-height:15px; margin-top:1.5px; }
+  html:not(.phone) .bh .tdv .dtg .sg .ga { line-height:14px; margin-top:1px; }
+  html:not(.phone) .bh .tdv .day-tools { padding-block:6px 2px; }
+  html:not(.phone) .bh .tdv .tl { padding-top:7px; }
+  html:not(.phone) .bh .tdv .tl .ph.one { margin-bottom:4px; }
+  html:not(.phone) .bh .tdv .tl .task-entry { margin:4px 0; }
+  html:not(.phone) .bh .tdv .tl .task[data-task], html:not(.phone) .bh .tdv .few-tasks .tl .task[data-task] { padding-block:5px; }
+  html:not(.phone) .bh .tdv .rstack > .panel { padding:6px 12px; }
+  html:not(.phone) .bh .tdv .tgrid { gap:8px; }
+}

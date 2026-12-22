@@ -17,10 +17,7 @@
 .bh button:disabled { opacity:.48; cursor:default; }
 .bh .tdv .tl .task[data-task]:hover .no { color:var(--x-inv); background:var(--ink); }
 
-.bh .dpanel:not(.compact-edit) [data-expand-detail],
-.bh .dpanel.compact-edit :is(.dshort,.dsrc,.dsec:not(.dpick),.pwhen,.dpick h4,[data-droutine]) { display:none; }
-.bh .dpanel.compact-edit { background:var(--x-pop,var(--x-pinbg)); }
-.bh .compact-edit .dacts [data-expand-detail], .bh .clock-tools button, .bh .task-entry button {
+.bh .clock-tools button, .bh .task-entry button {
   background:var(--x-chip); color:var(--ink); font-size:12px; border:1px solid var(--x-line); padding:5px 8px; border-radius:6px;
 }
 .bh .task-entry { display:flex; gap:6px; align-items:center; margin:10px 0 4px; }
@@ -76,7 +73,6 @@
 .bh .off-hours { display:flex; gap:6px; padding:5px 10px; align-items:center; font-size:12px; overflow-x:auto; white-space:nowrap; flex:none; }
 .bh .off-hours button { max-width:220px; flex:none; border:1px solid var(--x-line); background:var(--x-chip); border-radius:6px; color:var(--ink); font-size:12px; padding:3px 7px; overflow:hidden; text-overflow:ellipsis; }
 .bh .tdv .dtg .sg.ev.in-progress { outline:2px solid var(--slot-line); outline-offset:-2px; }
-.bh .tdv .dtg .sg.ev.next-up { outline:1px dashed var(--ink); outline-offset:-2px; }
 .bh .tdv .dtg .sg.ev .ev-count { order:5; flex:none; font-size:10.5px; background:var(--ink); color:var(--x-inv); padding:0 4px; border-radius:3px; margin-left:auto; }
 .bh .tdv .dtg .sg.ev.past { filter:saturate(.52); }
 .bh .tdv .dtg .sg.ev.past:hover { filter:none; }
